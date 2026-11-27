@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { Link } from 'react-router';
 import { useAuth } from '../../Provider/AuthContext';
 import AppLayout from '../../Layout/AppLayout';
@@ -69,7 +69,7 @@ export default function AffiliateDashboardPage() {
   const isSuperAdmin = user?.role === 'ADMIN';
   const eligible = ELIGIBLE_ACCOUNT_TYPES.includes(user?.accountType);
 
-  const load = async () => {
+  const load = useCallback(async () => {
     setLoading(true);
     try {
       const [meRes, referralsRes, commissionsRes] = await Promise.all([
@@ -89,7 +89,7 @@ export default function AffiliateDashboardPage() {
     } finally {
       setLoading(false);
     }
-  };
+  }, [commLimit]);
 
   const loadCommissions = async (page, limit) => {
     try {
@@ -106,7 +106,7 @@ export default function AffiliateDashboardPage() {
   useEffect(() => {
     if (eligible) load();
     else setLoading(false);
-  }, [eligible]);
+  }, [eligible, load]);
 
   const liveReferralUrl = affiliate?.code
     ? `${window.location.origin}/pricing?ref=${encodeURIComponent(affiliate.code)}`

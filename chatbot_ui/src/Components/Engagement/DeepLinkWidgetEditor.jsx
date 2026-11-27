@@ -173,7 +173,6 @@ export default function DeepLinkWidgetEditor({ open, onClose, widget, integratio
   const selectedIntegration = eligibleIntegrations.find((i) => String(i.id) === String(form.integrationId));
   const selectedPlatform = (selectedIntegration?.platform || '').toUpperCase();
   const meta = PLATFORM_META[selectedPlatform];
-  const supportsPrefill = ['WHATSAPP', 'FACEBOOK'].includes(selectedPlatform);
   const isTelegram = selectedPlatform === 'TELEGRAM';
   const isInstagram = selectedPlatform === 'INSTAGRAM';
   const previewLink = buildPreviewLink(selectedIntegration, form.prefillMessage);

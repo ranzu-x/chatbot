@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import useUrlState from '../../hooks/useUrlState';
 import AppLayout from '../../Layout/AppLayout';
 import { socialPostAPI, integrationAPI, uploadAPI } from '../../services/api';
@@ -73,12 +73,7 @@ export default function SocialPostingPage() {
 
   const showToast = (msg, type = 'success') => toastByType(msg, type);
 
-  useEffect(() => {
-    loadIntegrations();
-    loadHistory();
-  }, []);
-
-  const loadIntegrations = async () => {
+  const loadIntegrations = useCallback(async () => {
     setLoadingIntegrations(true);
     try {
       const res = await integrationAPI.getAll();
@@ -95,9 +90,9 @@ export default function SocialPostingPage() {
     } finally {
       setLoadingIntegrations(false);
     }
-  };
+  }, []);
 
-  const loadHistory = async (page = historyPage) => {
+  const loadHistory = useCallback(async (page = historyPage) => {
     setLoadingHistory(true);
     try {
       const res = await socialPostAPI.getAll({ status: historyFilter, page, pageSize: HISTORY_PAGE_SIZE });
@@ -115,13 +110,17 @@ export default function SocialPostingPage() {
     } finally {
       setLoadingHistory(false);
     }
-  };
+  }, [historyFilter, historyPage]);
+
+  useEffect(() => {
+    loadIntegrations();
+  }, [loadIntegrations]);
 
   useEffect(() => {
     if (activeTab === 'history') {
       loadHistory(historyPage);
     }
-  }, [activeTab, historyFilter, historyPage]);
+  }, [activeTab, historyPage, loadHistory]);
 
   const toggleAccountSelection = (id) => {
     setSelectedIntegrationIds((prev) =>

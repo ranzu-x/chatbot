@@ -35,7 +35,7 @@ export default function CommentAutomationPage() {
         setLoading(false);
       }
     })();
-  }, []);
+  }, [setSelectedId]);
 
   const filteredIntegrations = useMemo(() => {
     const q = search.trim().toLowerCase();

@@ -11,8 +11,8 @@ const pool = mysql.createPool({
   database: process.env.DB_NAME,
   port: process.env.DB_PORT,
   waitForConnections: process.env.DB_WAIT_FOR_CONNECTIONS === "true",
-  connectionLimit: parseInt(process.env.DB_CONNECTION_LIMIT),
-  queueLimit: parseInt(process.env.DB_QUEUE_LIMIT),
+  connectionLimit: parseInt(process.env.DB_CONNECTION_LIMIT || "10", 10),
+  queueLimit: parseInt(process.env.DB_QUEUE_LIMIT || "0", 10),
 });
 
 export default pool;

@@ -2,6 +2,7 @@ import crypto from "crypto";
 import axios from "axios";
 import pool from "../db.js";
 import { stripe } from "./stripeService.js";
+import { resellerStripe } from "../utils/resellerBilling.js";
 
 /**
  * In-chat orders (flow element "In-Chat Payment", chat_orders).
@@ -92,9 +93,21 @@ export async function createChatPaymentLink({
   let paymentUrl = `${frontendBase()}/payments/pay/${orderId}?t=${accessToken}`;
   let stripeSessionId = `chat_order_${orderId}_${Date.now()}`;
 
-  if (stripe) {
+  let activeStripe = stripe;
+  if (agencyId) {
     try {
-      const session = await stripe.checkout.sessions.create({
+      const customStripe = await resellerStripe(Number(agencyId));
+      if (customStripe?.stripe) {
+        activeStripe = customStripe.stripe;
+      }
+    } catch (e) {
+      console.warn("[chatPaymentService] could not load agency stripe gateway:", e.message);
+    }
+  }
+
+  if (activeStripe) {
+    try {
+      const session = await activeStripe.checkout.sessions.create({
         payment_method_types: ["card"],
         line_items: [
           {
@@ -243,33 +256,70 @@ export async function refundStarsOrder(agencyId, orderId) {
 
 // ─── MARK ORDER PAID & CONFIRM ───────────────────────────────────────────────
 export async function markOrderPaid(orderId, stripeSessionDetails = {}) {
-  const [rows] = await pool.query("SELECT * FROM chat_orders WHERE id = ?", [orderId]);
-  if (!rows.length) return null;
-
-  const order = rows[0];
-  // A Stripe webhook must name this order's own checkout session.
-  if (stripeSessionDetails.sessionId && order.stripe_session_id && stripeSessionDetails.sessionId !== order.stripe_session_id) {
-    console.warn(`[IN-CHAT PAYMENT] Session mismatch for order #${orderId}; ignored.`);
-    return null;
+  const conn = await pool.getConnection();
+  let order;
+  let jobId;
+  try {
+    await conn.beginTransaction();
+    [[order]] = await conn.query("SELECT * FROM chat_orders WHERE id = ? FOR UPDATE", [orderId]);
+    const sessionId = stripeSessionDetails.sessionId;
+    if (order && sessionId && order.stripe_session_id && sessionId !== order.stripe_session_id) {
+      console.warn("[In-chat payment] Checkout session mismatch for order", orderId);
+      order = null;
+    }
+    const payable = order && (order.status === "PENDING" ||
+      (sessionId && ["EXPIRED", "CANCELLED", "FAILED"].includes(order.status)));
+    if (payable) {
+      await conn.query("UPDATE chat_orders SET status = 'PAID', paid_at = NOW() WHERE id = ?", [orderId]);
+      jobId = await enqueueJob(conn, PAYMENT_JOB, jobKey(String(orderId)), { orderId: String(orderId) });
+      order = { ...order, status: "PAID", paid_at: new Date() };
+    }
+    await conn.commit();
+  } catch (err) {
+    await conn.rollback();
+    throw err;
+  } finally {
+    conn.release();
   }
-  // Money verified by the provider's signed webhook is never ignored: an order
-  // our side already expired/cancelled (e.g. an appointment hold that ran out
-  // seconds before Stripe reported the payment) still becomes PAID.
-  const verified = Boolean(stripeSessionDetails.sessionId);
-  const payable = order.status === "PENDING" || (verified && ["EXPIRED", "CANCELLED", "FAILED"].includes(order.status));
-  if (!payable) return order;
+  if (jobId) runDurableJob(jobId, PAYMENT_JOB, processPaidOrder).catch(() => {});
+  return order ?? null;
+}
 
-  // Only the request that actually flips the order to PAID continues the chat (no double confirmation).
-  const [upd] = await pool.query(
-    "UPDATE chat_orders SET status = 'PAID', paid_at = NOW() WHERE id = ? AND status = ?",
-    [orderId, order.status]
-  );
-  if (!upd.affectedRows) return { ...order, status: "PAID" };
+const PAYMENT_JOB = "payment-follow-up";
 
-  console.log(`✅ [IN-CHAT PAYMENT] Order #${orderId} (${order.product_name} - ${order.amount} ${order.currency}) marked as PAID`);
-  const paid = { ...order, status: "PAID", paid_at: new Date() };
-  continueAfterPayment(paid).catch((err) => console.error(`[IN-CHAT PAYMENT] Follow-up for order #${orderId} failed:`, err.message));
-  return paid;
+async function processPaidOrder({ orderId }) {
+  const [[order]] = await pool.query("SELECT * FROM chat_orders WHERE id = ? AND status = 'PAID'", [orderId]);
+  if (order) await continueAfterPayment(order);
+}
+
+export function startPaymentFollowUpWorker() {
+  startDurableWorker(PAYMENT_JOB, processPaidOrder);
+}
+
+async function getPaymentFlowSessionId(order, conversation, flow) {
+  const conn = await pool.getConnection();
+  try {
+    await conn.beginTransaction();
+    const [[existing]] = await conn.query(
+      "SELECT flow_session_id, finished_at FROM payment_flow_sessions WHERE order_id = ?", [order.id]
+    );
+    let id = existing?.flow_session_id;
+    if (!existing) {
+      const [session] = await conn.query(
+        "INSERT INTO flow_sessions (agency_id, conversation_id, flow_id, current_node_id, variables, status) VALUES (?, ?, ?, ?, ?, 'ACTIVE')",
+        [order.agency_id, conversation.id, flow.id, order.next_node_id, JSON.stringify({ order_id: String(order.id) })]
+      );
+      id = session.insertId;
+      await conn.query("INSERT INTO payment_flow_sessions (order_id, flow_session_id) VALUES (?, ?)", [order.id, id]);
+    }
+    await conn.commit();
+    return existing?.finished_at ? null : id;
+  } catch (err) {
+    await conn.rollback();
+    throw err;
+  } finally {
+    conn.release();
+  }
 }
 
 /**
@@ -316,20 +366,26 @@ export async function continueAfterPayment(order) {
       await attachContactFields(order.agency_id, contact);
     }
     const text = replaceVariables(order.success_message, { order_id: String(order.id), product: order.product_name }, contact);
-    await sendMsg(order.agency_id, conversation, text, "TEXT", integration, { flowId: order.flow_id, nodeId: order.node_id });
+    await deliverOnce(`payment:${order.id}:confirmation`, conversation.id,
+      (deliveryStep) => sendMsg(order.agency_id, conversation, text, "TEXT", integration, {
+        flowId: order.flow_id, nodeId: order.node_id, deliveryStep,
+      }), { retryFailed: true, local: (integration?.platform || contact?.platform) === "WEBCHAT" });
   }
   if (order.flow_id && order.next_node_id && contact) {
     const [[flow]] = await pool.query("SELECT id FROM flows WHERE id = ? AND agency_id = ? AND is_active = 1", [order.flow_id, order.agency_id]);
     if (!flow) return;
-    const [ins] = await pool.query(
-      "INSERT INTO flow_sessions (agency_id, conversation_id, flow_id, current_node_id, variables, status) VALUES (?, ?, ?, ?, ?, 'ACTIVE')",
-      [order.agency_id, conversation.id, flow.id, order.next_node_id, JSON.stringify({ order_id: String(order.id) })]
-    );
-    const [[session]] = await pool.query("SELECT * FROM flow_sessions WHERE id = ?", [ins.insertId]);
-    const platform = integration?.platform || contact.platform;
-    await processFlow(order.agency_id, platform, conversation, contact, "", integration, "TEXT", null, {
-      session,
-      skipDelayForNodeId: null,
-    });
+    const sessionId = await getPaymentFlowSessionId(order, conversation, flow);
+    if (!sessionId) return;
+    const [[session]] = await pool.query("SELECT * FROM flow_sessions WHERE id = ? AND status = 'ACTIVE'", [sessionId]);
+    if (session && !session.delay_next_run_at) {
+      const platform = integration?.platform || contact.platform;
+      await processFlow(order.agency_id, platform, conversation, contact, "", integration, "TEXT", null, {
+        session,
+        skipDelayForNodeId: null,
+      }, { throwOnError: true });
+    }
+    await pool.query("UPDATE payment_flow_sessions SET finished_at = NOW() WHERE order_id = ?", [order.id]);
   }
 }
+import { enqueueJob, jobKey, runDurableJob, startDurableWorker } from "../utils/durableJobs.js";
+import { deliverOnce } from "../utils/outboundDelivery.js";

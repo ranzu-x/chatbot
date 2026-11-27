@@ -261,11 +261,15 @@ async function processSubscriber(sub) {
   const contact = contactRows[0];
   if (!contact) { await markComplete(sub.id); return; }
 
-  // A subscriber who opted out (Subscribers page) stops receiving Sequence
-  // steps immediately, same as a completed/stopped enrollment — not silently
-  // skipped tick after tick.
-  if (contact.subscription_status === "UNSUBSCRIBED") {
-    await logDelivery(sub.id, node.id, "SKIPPED_WINDOW", "Subscriber unsubscribed");
+  // A subscriber who opted out or was marked as spam/blocked stops receiving
+  // Sequence steps immediately.
+  if (contact.subscription_status === "UNSUBSCRIBED" || contact.is_spam || contact.is_blocked) {
+    await logDelivery(
+      sub.id,
+      node.id,
+      "SKIPPED_WINDOW",
+      contact.is_spam ? "Subscriber marked as spam" : (contact.is_blocked ? "Subscriber blocked" : "Subscriber unsubscribed")
+    );
     await markComplete(sub.id);
     return;
   }

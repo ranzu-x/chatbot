@@ -24,19 +24,48 @@ const storage = multer.diskStorage({
   },
 });
 
+const ALLOWED_EXTENSIONS = new Set([
+  ".jpg", ".jpeg", ".png", ".gif", ".webp",
+  ".mp4", ".webm",
+  ".mp3", ".wav", ".ogg",
+  ".pdf", ".doc", ".docx", ".txt", ".zip"
+]);
+
+const DISALLOWED_MIMES = new Set([
+  "image/svg+xml", "text/html", "application/xhtml+xml", "text/javascript",
+  "application/javascript", "application/x-php", "text/xml"
+]);
+
 const upload = multer({
   storage,
   limits: { fileSize: 20 * 1024 * 1024 }, // 20MB limit
   fileFilter: (req, file, cb) => {
-    // Allow images, videos, audio, documents
-    const allowedTypes = /jpeg|jpg|png|gif|webp|mp4|webm|mp3|wav|ogg|pdf|doc|docx|txt|zip/;
-    const ext = path.extname(file.originalname).toLowerCase();
-    const mime = file.mimetype.toLowerCase();
+    const ext = path.extname(file.originalname || "").toLowerCase();
+    const mime = (file.mimetype || "").toLowerCase();
 
-    if (allowedTypes.test(ext) || allowedTypes.test(mime)) {
+    // Reject dangerous or scriptable extensions and MIME types
+    if (DISALLOWED_MIMES.has(mime) || !ALLOWED_EXTENSIONS.has(ext)) {
+      return cb(new Error("File type not supported"));
+    }
+
+    // MIME category must match
+    const isImage = mime.startsWith("image/") && mime !== "image/svg+xml";
+    const isVideo = mime.startsWith("video/");
+    const isAudio = mime.startsWith("audio/");
+    const isDoc =
+      mime === "application/pdf" ||
+      mime === "text/plain" ||
+      mime === "application/msword" ||
+      mime === "application/vnd.openxmlformats-officedocument.wordprocessingml.document" ||
+      mime === "application/zip" ||
+      mime === "application/x-zip-compressed" ||
+      mime === "application/octet-stream";
+
+    if (isImage || isVideo || isAudio || isDoc) {
       return cb(null, true);
     }
-    cb(new Error("File type not supported"));
+
+    return cb(new Error("File type not supported"));
   },
 });
 

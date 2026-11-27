@@ -96,6 +96,7 @@ router.get("/conversations", async (req, res) => {
              c.name as contactName, c.phone as contactPhone, c.email as contactEmail, c.wa_username as contactUsername,
              c.avatar as contactAvatar, c.platform as contactPlatform, c.external_id as contactExternalId,
              c.tags as contactTags, c.bot_paused as contactBotPaused, c.is_blocked as contactIsBlocked,
+             c.is_spam as contactIsSpam, c.spam_reason as contactSpamReason, c.spam_at as contactSpamAt,
              CASE
                WHEN u.role = 'ADMIN' OR ap.team_role = 'OWNER' OR ap.user_type = 'OWNER_USER' OR u.id = a.owner_id THEN 'Admin'
                ELSE u.name
@@ -199,6 +200,9 @@ router.get("/conversations", async (req, res) => {
     if (blocked === "true" || blocked === "1") {
       query += " AND c.is_blocked = 1";
     }
+    if (spam === "true" || spam === "1" || req.query.view === "spam") {
+      query += " AND c.is_spam = 1";
+    }
     // "No reply yet": messaged (broadcast, sequence, agent) but the subscriber
     // has never written in on this conversation.
     if (noReply === "true" || noReply === "1") {
@@ -269,6 +273,7 @@ router.get("/conversations/:id", async (req, res) => {
              c.avatar as contactAvatar, c.platform as contactPlatform, c.external_id as contactExternalId,
              c.tags as contactTags, c.bot_paused as contactBotPaused, c.platform_profile as contactPlatformProfile,
              c.is_blocked as contactIsBlocked, c.blocked_reason as contactBlockedReason,
+             c.is_spam as contactIsSpam, c.spam_reason as contactSpamReason, c.spam_at as contactSpamAt,
              c.age as contactAge, c.created_at as contactCreatedAt,
              CASE
                WHEN u.role = 'ADMIN' OR ap.team_role = 'OWNER' OR ap.user_type = 'OWNER_USER' OR u.id = a.owner_id THEN 'Admin'
@@ -1490,6 +1495,65 @@ router.post("/conversations/:id/unsubscribe", async (req, res) => {
     return res.json({ success: true, sequencesStopped: stopped });
   } catch (err) {
     console.error("Unsubscribe error:", err);
+    return res.status(500).json({ success: false, message: "Server error" });
+  }
+});
+
+// ─── MARK / UNMARK CONVERSATION CONTACT AS SPAM ─────────────────────────────
+router.patch("/conversations/:id/spam", async (req, res) => {
+  try {
+    const agencyId = req.user.agencyId;
+    const { reason } = req.body || {};
+    const [rows] = await pool.query(
+      "SELECT id, contact_id FROM conversations WHERE id = ? AND agency_id = ?",
+      [req.params.id, agencyId]
+    );
+    if (!rows.length) return res.status(404).json({ success: false, message: "Conversation not found" });
+
+    const contactId = rows[0].contact_id;
+    await pool.query(
+      "UPDATE contacts SET is_spam = 1, spam_at = NOW(), spam_reason = ?, spam_by = ? WHERE id = ? AND agency_id = ?",
+      [reason?.trim() || null, req.user.id, contactId, agencyId]
+    );
+
+    // Also stop any active sequence enrollments for this contact
+    await pool.query(
+      `UPDATE sequence_subscribers ss JOIN sequences s ON s.id = ss.sequence_id
+       SET ss.status = 'STOPPED'
+       WHERE ss.contact_id = ? AND s.agency_id = ? AND ss.status IN ('ACTIVE','PAUSED')`,
+      [contactId, agencyId]
+    );
+
+    const { emitToAgency } = await import("../utils/socket.js");
+    emitToAgency(agencyId, "contact_updated", { contactId, isSpam: true, spamReason: reason?.trim() || null });
+    emitToAgency(agencyId, "contact_sequences_updated", { contactId });
+    return res.json({ success: true, isSpam: true });
+  } catch (err) {
+    console.error("Conversation mark spam error:", err);
+    return res.status(500).json({ success: false, message: "Server error" });
+  }
+});
+
+router.patch("/conversations/:id/unspam", async (req, res) => {
+  try {
+    const agencyId = req.user.agencyId;
+    const [rows] = await pool.query(
+      "SELECT id, contact_id FROM conversations WHERE id = ? AND agency_id = ?",
+      [req.params.id, agencyId]
+    );
+    if (!rows.length) return res.status(404).json({ success: false, message: "Conversation not found" });
+
+    const contactId = rows[0].contact_id;
+    await pool.query(
+      "UPDATE contacts SET is_spam = 0, spam_at = NULL, spam_reason = NULL, spam_by = NULL WHERE id = ? AND agency_id = ?",
+      [contactId, agencyId]
+    );
+
+    const { emitToAgency } = await import("../utils/socket.js");
+    emitToAgency(agencyId, "contact_updated", { contactId, isSpam: false });
+    return res.json({ success: true, isSpam: false });
+  } catch (err) {
+    console.error("Conversation unspam error:", err);
     return res.status(500).json({ success: false, message: "Server error" });
   }
 });

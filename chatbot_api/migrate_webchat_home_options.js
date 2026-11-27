@@ -46,9 +46,10 @@ async function run() {
     console.log("\n Migration completed successfully!\n");
   } catch (err) {
     console.error("Migration failed:", err);
+    process.exitCode = 1;
   } finally {
     conn.release();
-    process.exit(0);
+    await pool.end();
   }
 }
 

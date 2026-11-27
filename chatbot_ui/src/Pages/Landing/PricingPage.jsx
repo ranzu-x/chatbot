@@ -74,6 +74,19 @@ function PlanColumnCard({
     setSelectedIndex((prev) => (highlighted >= 0 ? highlighted : prev < packages.length ? prev : 0));
   }, [packages]);
 
+  const currentPkg = packages?.[selectedIndex] || packages?.[0] || null;
+  const isFree = currentPkg ? (Number(currentPkg.price) === 0 || currentPkg.billing_cycle === 'free') : false;
+
+  // Calculate monthly equivalent if quarterly or yearly
+  const monthlyEquivalent = useMemo(() => {
+    if (!currentPkg) return null;
+    const p = Number(currentPkg.price);
+    if (isFree || p === 0) return null;
+    if (cycle === 'yearly') return Math.round(p / 12);
+    if (cycle === 'quarterly') return Math.round(p / 3);
+    return null;
+  }, [currentPkg, cycle, isFree]);
+
   if (!packages || packages.length === 0) {
     return (
       <div className={`pp-card ${featured ? 'featured' : ''}`}>
@@ -88,18 +101,7 @@ function PlanColumnCard({
     );
   }
 
-  const currentPkg = packages[selectedIndex] || packages[0];
-  const isFree = Number(currentPkg.price) === 0 || currentPkg.billing_cycle === 'free';
   const hasMultipleTiers = packages.length > 1;
-
-  // Calculate monthly equivalent if quarterly or yearly
-  const monthlyEquivalent = useMemo(() => {
-    const p = Number(currentPkg.price);
-    if (isFree || p === 0) return null;
-    if (cycle === 'yearly') return Math.round(p / 12);
-    if (cycle === 'quarterly') return Math.round(p / 3);
-    return null;
-  }, [currentPkg.price, cycle, isFree]);
 
   const cycleDisplay = isFree
     ? 'forever'

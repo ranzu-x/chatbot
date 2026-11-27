@@ -586,7 +586,7 @@ export default function SlotManager({ defaultTab }) {
       await appointmentCampaignAPI.update(c.id, { is_active: nextActive });
       toast.success(nextActive ? "Campaign activated" : "Campaign paused");
       loadCampaigns();
-    } catch (err) {
+    } catch {
       toast.error("Failed to update status");
     }
   };

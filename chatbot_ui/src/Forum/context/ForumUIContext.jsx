@@ -79,7 +79,6 @@ export function ForumUIProvider({ children }) {
   );
 }
 
-// eslint-disable-next-line react-refresh/only-export-components
 export const useForumUI = () => {
   const ctx = useContext(ForumUIContext);
   if (!ctx) throw new Error("useForumUI must be used within ForumUIProvider");

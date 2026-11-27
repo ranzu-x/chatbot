@@ -360,7 +360,7 @@ export default function WhatsAppPage({ embedded = false }) {
     };
     window.addEventListener('message', handleMetaMessage);
     return () => window.removeEventListener('message', handleMetaMessage);
-  }, [withCatalog, fetchAccounts]);
+  }, [withCatalog, fetchAccounts, setView]);
 
   // ── Launch Meta Embedded Signup Popup ───────────────────────────────────────
   const launchEmbeddedSignup = () => {

@@ -41,14 +41,21 @@ export function isAppointmentTrigger(text, buttonRoute) {
  */
 async function sendBookingReply(agencyId, conversation, contact, integration, platform, messagePayload) {
   let externalMsgId = null;
+  let deliveryRejected = false;
   const contactExternalId = contact?.external_id || contact?.phone;
   try {
     externalMsgId = await sendPlatformMessage(platform, integration, contactExternalId, messagePayload);
   } catch (err) {
+    const status = err.response?.status;
+    deliveryRejected = status >= 400 && status < 500 && status !== 408;
     console.error(`[Appointment Bot] Failed to send ${platform} message:`, err.message);
   }
 
   const botMetadata = { senderType: "BOT", senderName: "Appointment Manager" };
+  if (messagePayload.deliveryStep) {
+    botMetadata.deliveryStep = messagePayload.deliveryStep;
+    if (deliveryRejected) botMetadata.deliveryRejected = true;
+  }
   if (messagePayload.listMenu) botMetadata.listMenu = messagePayload.listMenu;
   if (messagePayload.buttons) botMetadata.buttons = messagePayload.buttons;
   const textBody = messagePayload.body || messagePayload.text || "";
@@ -66,7 +73,7 @@ async function sendBookingReply(agencyId, conversation, contact, integration, pl
   emitToAgency(agencyId, "new_message", { conversationId: conversation.id, message: savedMsg });
   emitToConversation(conversation.id, "new_message", { conversationId: conversation.id, message: savedMsg });
 
-  return savedMsg;
+  return { ...savedMsg, metadata: botMetadata };
 }
 
 /**
@@ -116,7 +123,7 @@ const money = (amount, currency) => `${String(currency || "USD").toUpperCase()} 
  * next message if it's parked, or we directly advance the session.
  * Returns the next node id (or null).
  */
-async function resumeParentFlow(session, outcome) {
+async function resumeParentFlow(session, outcome, strict = false) {
   if (!session.flow_session_id || !session.flow_node_id) return null;
 
   try {
@@ -126,6 +133,9 @@ async function resumeParentFlow(session, outcome) {
       [session.flow_session_id]
     );
     if (!flowSession) return null;
+    if (strict && flowSession.current_node_id !== session.flow_node_id) {
+      return flowSession.delay_next_run_at ? null : flowSession.current_node_id;
+    }
 
     // Load the flow graph to find the next node
     const [[flowRow]] = await pool.query("SELECT * FROM flows WHERE id = ?", [flowSession.flow_id]);
@@ -158,6 +168,7 @@ async function resumeParentFlow(session, outcome) {
     );
     console.log(`[Appointment Engine] Flow session ${flowSession.id} completed (no next node after appointment)`);
   } catch (err) {
+    if (strict) throw err;
     console.error("[Appointment Engine] Failed to resume parent flow:", err.message);
   }
   return null;
@@ -167,8 +178,8 @@ async function resumeParentFlow(session, outcome) {
  * Resumes the parent flow and, when the booking ended outside a user message
  * (payment webhook, hold expiry), runs its next steps right away.
  */
-async function resumeAndRunParentFlow(session, outcome, ctx) {
-  const nextNodeId = await resumeParentFlow(session, outcome);
+async function resumeAndRunParentFlow(session, outcome, ctx, strict = false) {
+  const nextNodeId = await resumeParentFlow(session, outcome, strict);
   if (!nextNodeId || !ctx?.contact) return;
   try {
     const [[flowSession]] = await pool.query("SELECT * FROM flow_sessions WHERE id = ? AND status = 'ACTIVE'", [session.flow_session_id]);
@@ -177,8 +188,9 @@ async function resumeAndRunParentFlow(session, outcome, ctx) {
     await processFlow(session.agency_id, ctx.platform, ctx.conversation, ctx.contact, "", ctx.integration, "TEXT", null, {
       session: flowSession,
       skipDelayForNodeId: null,
-    });
+    }, { throwOnError: strict });
   } catch (err) {
+    if (strict) throw err;
     console.error("[Appointment Engine] Failed to continue the flow:", err.message);
   }
 }
@@ -865,17 +877,19 @@ async function loadChatContext(agencyId, conversationId) {
 export async function handleAppointmentOrderPaid(order) {
   const agencyId = order.agency_id;
   const ctx = order.conversation_id ? await loadChatContext(agencyId, order.conversation_id) : null;
-  const send = (payload) => (ctx?.contact ? sendBookingReply(agencyId, ctx.conversation, ctx.contact, ctx.integration, ctx.platform, payload) : null);
+  const send = (payload) => ctx?.contact && deliverOnce(`payment:${order.id}:appointment`, ctx.conversation.id,
+    (deliveryStep) => sendBookingReply(agencyId, ctx.conversation, ctx.contact, ctx.integration, ctx.platform, { ...payload, deliveryStep }),
+    { retryFailed: true, local: ctx.platform === "WEBCHAT" });
 
-  if (order.appointment_id) {
+  if (order.appointment_id && !order.appointment_hold_id) {
     const [r] = await pool.query(
       "UPDATE appointments SET payment_status = 'paid', chat_order_id = COALESCE(chat_order_id, ?) WHERE id = ? AND agency_id = ? AND payment_status <> 'paid'",
       [order.id, order.appointment_id, agencyId]
     );
     if (r.affectedRows) {
       emitToAgency(agencyId, "appointment_updated", { id: order.appointment_id, paymentStatus: "paid" });
-      await send({ type: "TEXT", body: `✅ Payment received for booking #APT-${order.appointment_id}. Thank you!` });
     }
+    await send({ type: "TEXT", body: `✅ Payment received for booking #APT-${order.appointment_id}. Thank you!` });
     return;
   }
   if (!order.appointment_hold_id) return;
@@ -899,26 +913,27 @@ export async function handleAppointmentOrderPaid(order) {
   if (!conv.ok) {
     console.error(`[Appointment Engine] Paid order #${order.id} could not be booked: ${conv.reason}`);
     emitToAgency(agencyId, "appointment_attention", { orderId: order.id, reason: conv.reason });
-    return;
+    throw Object.assign(new Error("Paid booking could not be converted"), { code: "PAID_BOOKING_UNAVAILABLE" });
   }
   await pool.query("UPDATE chat_orders SET appointment_id = ? WHERE id = ?", [conv.appointmentId, order.id]);
-  if (conv.alreadyConverted) return;
 
   const [[slot]] = await pool.query("SELECT * FROM appointment_slots WHERE id = ?", [hold.slot_id]);
   const date = toDateStr(slot.slot_date);
-  emitNewAppointment(agencyId, conv.appointmentId, customer.name, date, slot.start_time, serviceName, ctx?.platform);
-  if (conv.overbooked) emitToAgency(agencyId, "appointment_attention", { appointmentId: conv.appointmentId, reason: "OVERBOOKED" });
+  if (!conv.alreadyConverted) {
+    emitNewAppointment(agencyId, conv.appointmentId, customer.name, date, slot.start_time, serviceName, ctx?.platform);
+    if (conv.overbooked) emitToAgency(agencyId, "appointment_attention", { appointmentId: conv.appointmentId, reason: "OVERBOOKED" });
+  }
 
   await send({
     type: "TEXT",
     body: confirmationText({ aptId: conv.appointmentId, contact, session, serviceName, date, slot, fee: Number(order.amount) || fee, currency: order.currency || currency, paymentLine: "paid" }),
   });
   if (session && session.status === "ACTIVE") {
+    await resumeAndRunParentFlow(session, "COMPLETED", ctx, true);
     await pool.query(
       "UPDATE appointment_booking_sessions SET status = 'COMPLETED', flow_outcome = 'CONFIRMED' WHERE id = ?",
       [session.id]
     );
-    await resumeAndRunParentFlow(session, "COMPLETED", ctx);
   }
 }
 
@@ -989,3 +1004,4 @@ export async function processExpiredHolds() {
   }
   return expired.length;
 }
+import { deliverOnce } from "./outboundDelivery.js";

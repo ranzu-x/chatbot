@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import useUrlState from '../../hooks/useUrlState';
 import { commentAPI, integrationAPI, aiAgentAPI, flowAPI, uploadAPI } from '../../services/api';
 import { alert } from '../../lib/alerts';
@@ -166,41 +166,25 @@ export default function CommentAutomationManager({ defaultPlatform = 'FACEBOOK',
 
   const showToast = (msg, type = 'success') => toastByType(msg, type);
 
-  useEffect(() => {
-    loadIntegrations();
-  }, []);
+  const postsPageRef = useRef(postsPage);
+  postsPageRef.current = postsPage;
 
-  useEffect(() => {
-    if (selectedIntegrationId) {
-      // Another account / platform: back to its newest 12 posts.
-      loadPostsAndCampaigns({ page: 1 });
-      flowAPI.getAll({ integrationId: selectedIntegrationId }).then((res) => setFlows(res.data?.flows || [])).catch(() => setFlows([]));
-    } else {
-      setFlows([]);
-    }
-  }, [selectedIntegrationId, platform]);
+  const platformRef = useRef(platform);
+  platformRef.current = platform;
 
-  const loadIntegrations = async () => {
+  const loadIntegrations = useCallback(async () => {
     try {
       const res = await integrationAPI.getAll();
       const allowedPlatforms = lockPlatform ? [lockPlatform] : ['FACEBOOK', 'INSTAGRAM'];
       const list = (res.data?.integrations || []).filter((i) => allowedPlatforms.includes(i.platform));
       setIntegrations(list);
       if (lockPlatform) {
-        // Never switch away from the locked platform, even when the agency
-        // has no account of it connected yet (list is empty) — the screen
-        // stays "Facebook Comment Automation" / "Instagram Comment
-        // Automation" rather than silently jumping to the other platform's
-        // account, which is exactly the combined-dropdown behavior this
-        // prop exists to remove. presetIntegrationId (the account the
-        // page-level rail has selected) wins when it's actually in this
-        // platform's list; otherwise fall back to the first one.
         const preset = presetIntegrationId && list.find((i) => String(i.id) === String(presetIntegrationId));
         const matched = preset || list[0] || null;
         if (matched) setSelectedIntegrationId(matched.id);
         return;
       }
-      const matched = list.find((i) => i.platform === platform) || list[0];
+      const matched = list.find((i) => i.platform === platformRef.current) || list[0];
       if (matched) {
         setSelectedIntegrationId(matched.id);
         setPlatform(matched.platform);
@@ -208,16 +192,14 @@ export default function CommentAutomationManager({ defaultPlatform = 'FACEBOOK',
     } catch (err) {
       console.error(err);
     }
-  };
+  }, [lockPlatform, presetIntegrationId]);
 
-  // Posts are paged 12 at a time, newest first, with real page numbers (the
-  // server lists the account's post ids — see utils/metaPosts.js). Called
-  // with no arguments (after a save) it reloads the page being viewed.
-  const loadPostsAndCampaigns = async ({ page = postsPage } = {}) => {
+  const loadPostsAndCampaigns = useCallback(async ({ page } = {}) => {
+    const targetPage = page !== undefined ? page : postsPageRef.current;
     setLoading(true);
     try {
       const [postsRes, campaignsRes] = await Promise.all([
-        commentAPI.getPosts({ integrationId: selectedIntegrationId, platform, page }),
+        commentAPI.getPosts({ integrationId: selectedIntegrationId, platform, page: targetPage }),
         commentAPI.getCampaigns({ integrationId: selectedIntegrationId, platform }),
       ]);
 
@@ -235,7 +217,21 @@ export default function CommentAutomationManager({ defaultPlatform = 'FACEBOOK',
     } finally {
       setLoading(false);
     }
-  };
+  }, [selectedIntegrationId, platform]);
+
+  useEffect(() => {
+    loadIntegrations();
+  }, [loadIntegrations]);
+
+  useEffect(() => {
+    if (selectedIntegrationId) {
+      // Another account / platform: back to its newest 12 posts.
+      loadPostsAndCampaigns({ page: 1 });
+      flowAPI.getAll({ integrationId: selectedIntegrationId }).then((res) => setFlows(res.data?.flows || [])).catch(() => setFlows([]));
+    } else {
+      setFlows([]);
+    }
+  }, [selectedIntegrationId, platform, loadPostsAndCampaigns]);
 
   const goToPostsPage = (page) => {
     if (loading || page < 1 || page > postsTotalPages || page === postsPage) return;

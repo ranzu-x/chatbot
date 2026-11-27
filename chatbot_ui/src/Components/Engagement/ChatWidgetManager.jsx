@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, useCallback } from 'react';
 import { useNavigate, useLocation } from 'react-router';
 import { channelAPI, integrationAPI } from '../../services/api';
 import { notify } from '../../utils/alerts';
@@ -240,16 +240,7 @@ function ChatWidgetList({ selectedAccount }) {
   // matching the same convention used elsewhere in BotManagerPage.
   const platformFilter = selectedAccount && selectedAccount !== 'all' ? (selectedAccount.platform || '').toUpperCase() : null;
 
-  useEffect(() => { fetchAll(); }, [platformFilter]);
-
-  useEffect(() => {
-    if (!showCreateMenu) return;
-    const onClickOutside = (e) => { if (createMenuRef.current && !createMenuRef.current.contains(e.target)) setShowCreateMenu(false); };
-    document.addEventListener('mousedown', onClickOutside);
-    return () => document.removeEventListener('mousedown', onClickOutside);
-  }, [showCreateMenu]);
-
-  const fetchAll = async () => {
+  const fetchAll = useCallback(async () => {
     setLoading(true);
     try {
       const [wRes, iRes] = await Promise.all([
@@ -267,7 +258,16 @@ function ChatWidgetList({ selectedAccount }) {
     } finally {
       setLoading(false);
     }
-  };
+  }, [platformFilter]);
+
+  useEffect(() => { fetchAll(); }, [fetchAll]);
+
+  useEffect(() => {
+    if (!showCreateMenu) return;
+    const onClickOutside = (e) => { if (createMenuRef.current && !createMenuRef.current.contains(e.target)) setShowCreateMenu(false); };
+    document.addEventListener('mousedown', onClickOutside);
+    return () => document.removeEventListener('mousedown', onClickOutside);
+  }, [showCreateMenu]);
 
   const openInFlowBuilder = (flowId) => {
     navigate(`/flows/${flowId}`, { state: { from: location.pathname + location.search, label: 'Engagement' } });

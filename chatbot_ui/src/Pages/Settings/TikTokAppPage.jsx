@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useCallback } from 'react';
 import AppLayout from '../../Layout/AppLayout';
 import { tiktokAppAPI } from '../../services/api';
 import { useAuth } from '../../Provider/AuthContext';
@@ -20,11 +20,7 @@ export default function TikTokAppPage({ embedded = false }) {
   const { user } = useAuth();
   const [agencyId, setAgencyId] = useState(user?.agencyId || 1);
 
-  const defaultPublicUrl = useMemo(() => {
-    return window.location.origin;
-  }, []);
-
-  const [publicDomain, setPublicDomain] = useState(defaultPublicUrl);
+  const publicDomain = window.location.origin;
 
   const [form, setForm] = useState({
     appName: '',
@@ -35,7 +31,6 @@ export default function TikTokAppPage({ embedded = false }) {
     isActive: true,
   });
 
-  const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
   const [showSecret, setShowSecret] = useState(false);
@@ -57,12 +52,7 @@ export default function TikTokAppPage({ embedded = false }) {
     return `${cleanPublicBase}/auth/tiktok/callback`;
   }, [cleanPublicBase]);
 
-  useEffect(() => {
-    fetchSettings();
-  }, []);
-
-  const fetchSettings = async () => {
-    setLoading(true);
+  const fetchSettings = useCallback(async () => {
     try {
       const res = await tiktokAppAPI.get();
       if (res.data) {
@@ -83,10 +73,12 @@ export default function TikTokAppPage({ embedded = false }) {
       }
     } catch (err) {
       console.error('Failed to load TikTok app settings:', err);
-    } finally {
-      setLoading(false);
     }
-  };
+  }, [dynamicRedirectUrl]);
+
+  useEffect(() => {
+    fetchSettings();
+  }, [fetchSettings]);
 
   const handleCopy = (text, key) => {
     navigator.clipboard.writeText(text);

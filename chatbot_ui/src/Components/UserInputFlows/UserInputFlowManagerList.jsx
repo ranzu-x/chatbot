@@ -1,7 +1,8 @@
 import { Fragment, useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router';
 import { userInputFlowAPI, integrationAPI } from '../../services/api';
-import PlatformIcon, { getPlatformMeta } from '../Common/PlatformIcon';
+import PlatformIcon from '../Common/PlatformIcon';
+import { getPlatformMeta } from '../../utils/platformMeta';
 import { ChevronDown, ChevronRight, RefreshCw, Plus, Pencil, Trash2, ExternalLink } from 'lucide-react';
 import { alert } from '../../lib/alerts';
 

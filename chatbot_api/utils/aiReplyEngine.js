@@ -153,7 +153,7 @@ async function logAttempt({ agencyId, conversationId, integrationId, agentId, pr
  * @returns {Promise<boolean>} true if AI actually sent a reply
  */
 export async function runAIReply(agencyId, platform, conversation, contact, msgBody, integration, msgType, stage) {
-  if (conversation?.bot_paused || contact?.bot_paused) return false;
+  if (conversation?.bot_paused || contact?.bot_paused || contact?.is_spam) return false;
   if (!integration?.id) return false;
 
   const [[settings]] = await pool.query("SELECT * FROM ai_reply_settings WHERE integration_id = ?", [integration.id]);

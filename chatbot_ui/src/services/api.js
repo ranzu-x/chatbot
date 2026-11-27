@@ -552,6 +552,8 @@ export const conversationAPI = {
   markUnread: (id) => api.patch(`/conversations/${id}/unread`),
   markImportant: (id, isImportant) => api.patch(`/conversations/${id}/important`, isImportant !== undefined ? { is_important: isImportant } : undefined),
   markArchived: (id, isArchived) => api.patch(`/conversations/${id}/archive`, isArchived !== undefined ? { is_archived: isArchived } : undefined),
+  markSpam: (id, reason) => api.patch(`/conversations/${id}/spam`, { reason }),
+  unmarkSpam: (id) => api.patch(`/conversations/${id}/unspam`),
 };
 
 // ─── Messenger Utility templates + Human Agent (routes/messengerTemplates.js) ───
@@ -844,6 +846,11 @@ export const contactAPI = {
   updateSubscription: (id, status) => api.patch(`/contacts/${id}/subscription`, { status }),
   block: (id, reason) => api.patch(`/contacts/${id}/block`, { reason }),
   unblock: (id) => api.patch(`/contacts/${id}/unblock`),
+  markSpam: (id, reason) => api.patch(`/contacts/${id}/spam`, { reason }),
+  unmarkSpam: (id) => api.patch(`/contacts/${id}/unspam`),
+  spam: (id, reason) => api.patch(`/contacts/${id}/spam`, { reason }),
+  unspam: (id) => api.patch(`/contacts/${id}/unspam`),
+  removeSequence: (contactId, sequenceId) => api.delete(`/contacts/${contactId}/sequences/${sequenceId}`),
   bulkSequence: (contactIds, sequenceId) => api.post('/contacts/bulk-sequence', { contactIds, sequenceId }),
   // payload: { integrationId, rows, customFields, labelId | labelName } — see POST /contacts/import
   import: (payload) => api.post('/contacts/import', payload),

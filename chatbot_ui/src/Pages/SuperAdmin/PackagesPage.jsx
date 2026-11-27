@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import AppLayout from '../../Layout/AppLayout';
 import { packageAPI } from '../../services/api';
 import { alert, toast } from '../../lib/alerts';
@@ -127,37 +127,7 @@ export default function PackagesPage() {
   // The app's standard toaster (lib/alerts).
   const showToast = (msg, type = 'success') => (type === 'error' ? toast.error(msg) : toast.success(msg));
 
-  useEffect(() => {
-    loadData();
-  }, []);
-
-  const loadData = async (preferredId = null) => {
-    setLoading(true);
-    try {
-      const [pkgRes, regRes] = await Promise.all([
-        packageAPI.getAll(),
-        packageAPI.getRegistry(),
-      ]);
-
-      const pkgList = pkgRes.data?.packages || [];
-      const regList = regRes.data?.modules || [];
-      setPackages(pkgList);
-      setModulesRegistry(regList);
-
-      // Select package
-      const targetId = preferredId || selectedPkgId || pkgList[0]?.id;
-      if (targetId) {
-        loadPackageDetails(targetId, regList);
-      }
-    } catch (err) {
-      console.error(err);
-      showToast('Failed to load packages', 'error');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const loadPackageDetails = async (id, registryList = modulesRegistry) => {
+  const loadPackageDetails = useCallback(async (id, _registryList = null) => {
     try {
       setSelectedPkgId(id);
       const res = await packageAPI.getOne(id);
@@ -200,7 +170,37 @@ export default function PackagesPage() {
       console.error(err);
       showToast('Failed to load package details', 'error');
     }
-  };
+  }, []);
+
+  const loadData = useCallback(async (preferredId = null) => {
+    setLoading(true);
+    try {
+      const [pkgRes, regRes] = await Promise.all([
+        packageAPI.getAll(),
+        packageAPI.getRegistry(),
+      ]);
+
+      const pkgList = pkgRes.data?.packages || [];
+      const regList = regRes.data?.modules || [];
+      setPackages(pkgList);
+      setModulesRegistry(regList);
+
+      // Select package
+      const targetId = preferredId || pkgList[0]?.id;
+      if (targetId) {
+        loadPackageDetails(targetId, regList);
+      }
+    } catch (err) {
+      console.error(err);
+      showToast('Failed to load packages', 'error');
+    } finally {
+      setLoading(false);
+    }
+  }, [loadPackageDetails]);
+
+  useEffect(() => {
+    loadData();
+  }, [loadData]);
 
   const handleSelectPackage = (id) => {
     loadPackageDetails(id);

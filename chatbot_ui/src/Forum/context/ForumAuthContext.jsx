@@ -69,7 +69,6 @@ export function ForumAuthProvider({ children }) {
   );
 }
 
-// eslint-disable-next-line react-refresh/only-export-components
 export const useForumAuth = () => {
   const ctx = useContext(ForumAuthContext);
   if (!ctx) throw new Error("useForumAuth must be used within ForumAuthProvider");

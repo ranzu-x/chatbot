@@ -24,7 +24,6 @@ export function playNotificationSound(type = 'message') {
     if (type === 'message') {
       // Pleasant 2-tone chime (F#5 -> B5)
       const osc1 = ctx.createOscillator();
-      const osc2 = ctx.createOscillator();
       const gain = ctx.createGain();
 
       osc1.type = 'sine';

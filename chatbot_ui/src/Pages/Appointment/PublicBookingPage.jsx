@@ -71,7 +71,7 @@ export default function PublicBookingPage() {
       }
     }
     if (agencyId) init();
-  }, [agencyId]);
+  }, [agencyId, bookingKey]);
 
   // When date is selected, load its slots
   const handleSelectDate = async (dateStr) => {
@@ -81,7 +81,7 @@ export default function PublicBookingPage() {
     try {
       const res = await fetchAvailableSlots(agencyId, dateStr, null, bookingKey);
       setAvailableSlots(res.slots || []);
-    } catch (err) {
+    } catch {
       toast.error("Failed to load time slots for this date");
     } finally {
       setSlotsLoading(false);
@@ -131,7 +131,7 @@ export default function PublicBookingPage() {
     try {
       const d = new Date(dateStr + "T00:00:00");
       return d.toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" });
-    } catch (e) {
+    } catch {
       return dateStr;
     }
   };

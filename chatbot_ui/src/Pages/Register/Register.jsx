@@ -25,7 +25,6 @@ export default function Register() {
     signupUnavailable: false,
   });
 
-  const [loadingTenant, setLoadingTenant] = useState(true);
   const [errors, setErrors] = useState({});
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
@@ -60,8 +59,7 @@ export default function Register() {
           document.title = `Sign Up | ${a.brandName || a.name}`;
         }
       })
-      .catch((err) => console.error('Tenant resolve error:', err))
-      .finally(() => setLoadingTenant(false));
+      .catch((err) => console.error('Tenant resolve error:', err));
   }, [searchParams]);
 
   const handleChange = (e) => {

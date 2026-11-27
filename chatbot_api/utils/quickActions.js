@@ -537,7 +537,7 @@ export async function handleQuickActionInbound({ agencyId, platform, integration
  * for it under the bot's frequency (Bot Settings → No match reply).
  */
 export async function runNoMatchReply({ agencyId, platform, integration, conversation, contact }) {
-  if (!integration?.id || conversation?.bot_paused || contact?.bot_paused) return false;
+  if (!integration?.id || conversation?.bot_paused || contact?.bot_paused || contact?.is_spam) return false;
   const [[setting]] = await pool.query(
     `SELECT qa.trigger_frequency FROM quick_actions qa
        JOIN flows f ON f.id = qa.flow_id AND f.agency_id = qa.agency_id AND f.integration_id = qa.integration_id

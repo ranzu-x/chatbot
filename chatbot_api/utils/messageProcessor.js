@@ -201,9 +201,9 @@ export async function saveMessage(conversationId, direction, type, body, externa
  */
 export async function matchBotRules(agencyId, platform, conversation, contact, incomingMsgBody, integration, msgType = "TEXT") {
   try {
-    // Check if bot is paused for this conversation or contact
-    if (conversation?.bot_paused || contact?.bot_paused) {
-      console.log(`🤖 [Bot Matcher] Bot is paused for conversation ${conversation?.id} or contact ${contact?.id}`);
+    // Check if bot is paused or contact is marked as spam
+    if (conversation?.bot_paused || contact?.bot_paused || contact?.is_spam) {
+      console.log(`🤖 [Bot Matcher] Bot is suppressed (paused or spam) for conversation ${conversation?.id} or contact ${contact?.id}`);
       return false;
     }
 

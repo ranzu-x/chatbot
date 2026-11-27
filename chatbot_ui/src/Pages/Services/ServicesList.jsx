@@ -74,7 +74,7 @@ const ServicesList = () => {
       }
       setShowModal(false);
       fetchServices(currentPage, itemsPerPage, searchTerm);
-    } catch (error) {
+    } catch {
       alert.error('Error', 'Failed to save service');
     }
   };

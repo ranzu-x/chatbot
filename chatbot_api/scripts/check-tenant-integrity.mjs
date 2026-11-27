@@ -39,7 +39,7 @@ async function schemaDrivenChecks() {
   `);
   for (const p of pairs) {
     add(`${p.child}.${p.col} points at a ${p.parent} row of another workspace`,
-      `SELECT c.\`id\` FROM \`${p.child}\` c JOIN \`${p.parent}\` p ON p.\`${p.pcol}\` = c.\`${p.col}\` WHERE p.agency_id <> c.agency_id LIMIT 50`);
+      `SELECT c.\`${p.col}\` AS problem_val FROM \`${p.child}\` c JOIN \`${p.parent}\` p ON p.\`${p.pcol}\` = c.\`${p.col}\` WHERE p.agency_id <> c.agency_id LIMIT 50`);
   }
 }
 

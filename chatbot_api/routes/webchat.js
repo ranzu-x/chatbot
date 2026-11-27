@@ -17,6 +17,7 @@ import { isWorkspaceExpired } from "../utils/subscriptionStatus.js";
 import { handleQuickActionInbound, runNoMatchReply } from "../utils/quickActions.js";
 import { isValidTimeZone } from "../utils/subscriberLocale.js";
 import { notifyAssigneeOfInbound } from "../utils/webPush.js";
+import { removeActiveSequencesOnReply } from "./sequences.js";
 
 const router = express.Router();
 
@@ -434,6 +435,19 @@ router.post("/webchat/message", async (req, res) => {
       conversationId,
       message,
     });
+
+    // Sequence Messages: If Customers reply at any point in a sequence message,
+    // the sequence should be removed for that subscriber.
+    if (contact?.id) {
+      await removeActiveSequencesOnReply({ agencyId, contactId: contact.id, integrationId })
+        .catch((e) => console.warn("[Sequence] webchat remove on reply error:", e.message));
+    }
+
+    // When a subscriber is marked as spam, the bot should not reply to the subscriber at all.
+    if (contact?.is_spam) {
+      console.log(`[Bot Suppressed] Webchat contact #${contact.id} is marked as spam — bot will not reply.`);
+      return res.json({ success: true, message });
+    }
 
     const effectivePrefill = await resolveWidgetPrefill(widget);
 

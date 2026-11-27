@@ -27,7 +27,7 @@ import {
 import { toastByType } from '../../utils/alerts';
 
 // ─── Team Roles Definition & Capabilities ─────────────────────────────────────
-export const TEAM_ROLES = [
+const TEAM_ROLES = [
   {
     id: 'MANAGER',
     label: 'Workspace Manager',
@@ -103,7 +103,7 @@ export default function TeamMembersPage() {
   const [roleFilter, setRoleFilter] = useState('ALL');
   const [statusFilter, setStatusFilter] = useState('ALL');
   const [currentPage, setCurrentPage] = useState(1);
-  const [pageSize, setPageSize] = useState(10);
+  const [pageSize] = useState(10);
   const [totalPages, setTotalPages] = useState(1);
   const [totalCount, setTotalCount] = useState(0);
 

@@ -39,7 +39,17 @@ router.post("/reseller-billing/stripe-webhook/:resellerId", async (req, res) => 
   }
   try {
     if (event.type === "checkout.session.completed" || event.type === "checkout.session.async_payment_succeeded") {
-      await applyPaidSession(resellerId, event.data.object);
+      if (event.data.object.metadata?.chatOrderId) {
+        const { markOrderPaid } = await import("../services/chatPaymentService.js");
+        await markOrderPaid(Number(event.data.object.metadata.chatOrderId), { sessionId: event.data.object.id });
+      } else {
+        await applyPaidSession(resellerId, event.data.object);
+      }
+    } else if (event.type === "checkout.session.expired" || event.type === "checkout.session.async_payment_failed") {
+      if (event.data.object.metadata?.chatOrderId) {
+        const { markOrderUnpaid } = await import("../services/chatPaymentService.js");
+        await markOrderUnpaid(Number(event.data.object.metadata.chatOrderId), event.type === "checkout.session.expired" ? "EXPIRED" : "FAILED", { sessionId: event.data.object.id });
+      }
     }
     return res.json({ received: true });
   } catch (err) {

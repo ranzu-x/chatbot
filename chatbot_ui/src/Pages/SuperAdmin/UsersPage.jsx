@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useRef } from 'react';
+import { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import SelectToggle from '../../Components/Common/SelectToggle';
 import UserAvatar from '../../Components/Common/UserAvatar';
 import { useNavigate } from 'react-router';
@@ -61,7 +61,7 @@ export default function UsersPage({ scope = 'admin' }) {
   const isReseller = scope === 'reseller';
   const navigate = useNavigate();
   // Reseller rows carry the real plan name; the admin screen derives its label.
-  const pkgLabel = (u) => (isReseller ? (u.packageName || 'No plan') : packageLabelOf(u));
+  const pkgLabel = useCallback((u) => (isReseller ? (u.packageName || 'No plan') : packageLabelOf(u)), [isReseller]);
   const [users, setUsers] = useState([]);
   const [loading, setLoading] = useState(true);
 
@@ -97,7 +97,7 @@ export default function UsersPage({ scope = 'admin' }) {
   // The app's standard toaster (lib/alerts).
   const showToast = (msg, type = 'success') => (type === 'error' ? toast.error(msg) : toast.success(msg));
 
-  const fetchUsers = async () => {
+  const fetchUsers = useCallback(async () => {
     setLoading(true);
     try {
       const res = isReseller ? await resellerUserAPI.getAll() : await adminAPI.getUsers();
@@ -108,14 +108,14 @@ export default function UsersPage({ scope = 'admin' }) {
     } finally {
       setLoading(false);
     }
-  };
+  }, [isReseller]);
 
   useEffect(() => {
     fetchUsers();
     (isReseller ? agencyPackageAPI.getAll() : packageAPI.getAll())
       .then((res) => setPackages(res.data?.packages || res.data || []))
       .catch(() => {});
-  }, [isReseller]);
+  }, [isReseller, fetchUsers]);
 
   // ── Toggle User Active Status ──
   const handleToggleStatus = async (user, e) => {
@@ -184,7 +184,7 @@ export default function UsersPage({ scope = 'admin' }) {
 
       return matchesSearch && matchesPkg && matchesType && matchesStatus;
     });
-  }, [users, search, packageFilter, userTypeFilter, statusFilter, isReseller]);
+  }, [users, search, packageFilter, userTypeFilter, statusFilter, pkgLabel]);
 
   const totalUsers = filteredUsers.length;
   const totalPages = Math.ceil(totalUsers / pageSize) || 1;

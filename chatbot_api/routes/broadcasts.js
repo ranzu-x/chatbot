@@ -3,7 +3,7 @@ import pool from "../db.js";
 import { authMiddleware } from "../middleware/authmiddleware.js";
 import { roleMiddleware } from "../middleware/roleMiddleware.js";
 import { requireModule } from "../utils/entitlements.js";
-import { executeBroadcast, computeAudience, inspectCampaign, hasNoAudienceFilter } from "../utils/broadcastRunner.js";
+import { executeBroadcast, computeAudience, inspectCampaign, hasNoAudienceFilter, LEGACY_INTERRUPTION } from "../utils/broadcastRunner.js";
 import { emitBroadcastUpdate } from "../utils/broadcastStats.js";
 import { findOutOfScopeRefs, describeOutOfScope, violationsForClient } from "../utils/botScope.js";
 
@@ -57,6 +57,10 @@ function audienceWarnings(inspection) {
  * UI's warnings can't be skipped by calling the API directly.
  */
 async function gateSend(campaign, body, res) {
+  if (campaign.error_message === LEGACY_INTERRUPTION) {
+    res.status(409).json({ success: false, message: LEGACY_INTERRUPTION });
+    return false;
+  }
   const inspection = await inspectCampaign(campaign);
   if (inspection.errors.length) {
     res.status(400).json({ success: false, code: "BROADCAST_NOT_READY", message: inspection.errors[0], errors: inspection.errors, audienceCount: inspection.audienceCount });

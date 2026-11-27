@@ -52,6 +52,7 @@ export const STATUS_OPTIONS = [
   { value: '', label: 'Any status' },
   { value: 'SUBSCRIBED', label: 'Subscribed' },
   { value: 'UNSUBSCRIBED', label: 'Unsubscribed' },
+  { value: 'SPAM', label: 'Spam' },
   { value: 'RETAINED', label: 'Retained' },
   { value: 'NOT_RETAINED', label: 'Not retained' },
 ];

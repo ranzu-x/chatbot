@@ -116,6 +116,55 @@ export async function unsubscribeContactFromSequence(sequenceId, agencyId, conta
   return { stopped: result.affectedRows };
 }
 
+/**
+ * Removes / stops all active sequence enrollments for a subscriber when they reply.
+ * "If Customers reply at any point in a sequence message, the sequence should be removed for that subscriber"
+ *
+ * Scoped by agencyId and optionally integrationId (bot scope).
+ * Sets status = 'STOPPED' for active and paused sequence enrollments for this contact,
+ * ensuring no subsequent sequence messages are sent to them.
+ */
+export async function removeActiveSequencesOnReply({ agencyId, contactId, integrationId = undefined }) {
+  if (!agencyId || !contactId) return { stopped: 0, sequences: [] };
+
+  let query = `
+    SELECT ss.id, ss.sequence_id, s.name, s.integration_id
+    FROM sequence_subscribers ss
+    JOIN sequences s ON s.id = ss.sequence_id
+    WHERE ss.contact_id = ? AND s.agency_id = ?
+      AND ss.status IN ('ACTIVE', 'PAUSED')
+  `;
+  const params = [contactId, agencyId];
+  if (integrationId !== undefined && integrationId !== null) {
+    query += " AND (s.integration_id = ? OR s.integration_id IS NULL)";
+    params.push(integrationId);
+  }
+
+  const [activeSubs] = await pool.query(query, params);
+  if (!activeSubs.length) return { stopped: 0, sequences: [] };
+
+  const subIds = activeSubs.map((s) => s.id);
+  const [result] = await pool.query(
+    `UPDATE sequence_subscribers SET status = 'STOPPED' WHERE id IN (?)`,
+    [subIds]
+  );
+
+  console.log(`[Sequence] Stopped ${result.affectedRows} sequence(s) for contact ${contactId} upon customer reply`);
+
+  try {
+    const { emitToAgency } = await import("../utils/socket.js");
+    emitToAgency(agencyId, "contact_sequences_updated", {
+      contactId,
+      stoppedCount: result.affectedRows,
+      sequences: activeSubs.map((s) => ({ id: s.sequence_id, name: s.name })),
+    });
+  } catch (sockErr) {
+    console.warn("[Sequence] socket emit warning:", sockErr.message);
+  }
+
+  return { stopped: result.affectedRows, sequences: activeSubs };
+}
+
 // ─── LIST SEQUENCES ───────────────────────────────────────────────────────────
 router.get("/sequences", async (req, res) => {
   try {
@@ -344,6 +393,25 @@ router.post("/sequences/:id/unsubscribe", async (req, res) => {
     return res.json({ success: true, message: result.stopped ? "Stopped" : "Contact was not actively enrolled" });
   } catch (err) {
     console.error("Unsubscribe sequence error:", err);
+    return res.status(500).json({ success: false, message: "Server error" });
+  }
+});
+
+// ─── REMOVE SUBSCRIBER ENROLLMENT RECORD FROM SEQUENCE ──────────────────────
+router.delete("/sequences/:id/subscribers/:contactId", async (req, res) => {
+  try {
+    const agencyId = req.user.agencyId;
+    const { id: sequenceId, contactId } = req.params;
+    const [seqRows] = await pool.query("SELECT id FROM sequences WHERE id = ? AND agency_id = ?", [sequenceId, agencyId]);
+    if (!seqRows.length) return res.status(404).json({ success: false, message: "Sequence not found" });
+
+    const [result] = await pool.query(
+      "DELETE FROM sequence_subscribers WHERE sequence_id = ? AND contact_id = ?",
+      [sequenceId, contactId]
+    );
+    return res.json({ success: true, message: "Subscriber removed from sequence", removed: result.affectedRows });
+  } catch (err) {
+    console.error("Remove subscriber from sequence error:", err);
     return res.status(500).json({ success: false, message: "Server error" });
   }
 });

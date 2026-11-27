@@ -311,10 +311,10 @@ export async function processFlow(agencyId, platform, conversation, contact, inc
   let currentNodeId = null;
 
   try {
-    // Check if bot is paused for this conversation or contact. A Quick Action's
+    // Check if bot is paused or contact is marked as spam. A Quick Action's
     // own reply (utils/quickActions.js) is sent on a paused chat on purpose.
-    if ((conversation?.bot_paused || contact?.bot_paused) && !extraContext?.ignorePause) {
-      console.log(`🤖 [Flow Engine] Bot/Flow is paused for conversation ${conversationId} or contact ${contact?.id}`);
+    if ((conversation?.bot_paused || contact?.bot_paused || contact?.is_spam) && !extraContext?.ignorePause) {
+      console.log(`🤖 [Flow Engine] Bot/Flow is suppressed (paused or spam) for conversation ${conversationId} or contact ${contact?.id}`);
       return false;
     }
     await warmWorkspaceVariables(agencyId); // {{var.key}} in this run's messages
@@ -2514,6 +2514,7 @@ export async function processFlow(agencyId, platform, conversation, contact, inc
       error: err,
       customMessage: `Flow execution error in "${flow?.name || 'Bot Flow'}": ${extractErrorMessage(err)}`,
     });
+    if (extraContext?.throwOnError) throw err;
     return false;
   }
 }
@@ -2908,6 +2909,7 @@ export async function sendMsg(agencyId, conversation, bodyText, type, integratio
   let externalMsgId = null;
   let contact = null;
   let sendError = null;
+  let deliveryRejected = false;
   let sendMeta = null; // WhatsApp: accepted, or held by Meta's pacing (platformSender waResult)
   let targetPlatform = conversation.platform || activeIntegration?.platform || "WHATSAPP";
 
@@ -2925,6 +2927,7 @@ export async function sendMsg(agencyId, conversation, bodyText, type, integratio
         onSendMeta: (meta) => { sendMeta = meta; },
       });
     } else if (targetPlatform !== "WEBCHAT") {
+      deliveryRejected = true;
       const reason = !activeIntegration
         ? `No active channel account found for conversation #${conversationId}. Please verify your channel integration.`
         : `Contact has no valid external recipient ID.`;
@@ -2941,6 +2944,8 @@ export async function sendMsg(agencyId, conversation, bodyText, type, integratio
       });
     }
   } catch (apiErr) {
+    const status = apiErr?.response?.status;
+    deliveryRejected = status >= 400 && status < 500 && status !== 408;
     console.error("API flow send failed:", apiErr.message || apiErr);
     sendError = friendlyMessengerError(apiErr?.response?.data?.error, targetPlatform) || extractErrorMessage(apiErr);
     await logBotError({
@@ -2961,6 +2966,10 @@ export async function sendMsg(agencyId, conversation, bodyText, type, integratio
     senderType: "BOT",
     senderName: "Bot",
   };
+  if (extraFields.deliveryStep) {
+    metadataObj.deliveryStep = extraFields.deliveryStep;
+    if (deliveryRejected) metadataObj.deliveryRejected = true;
+  }
   if (extraFields?.buttons?.length) metadataObj.buttons = extraFields.buttons;
   if (extraFields?.quickReplies?.length) metadataObj.quickReplies = extraFields.quickReplies;
   if (extraFields?.listMenu) metadataObj.listMenu = extraFields.listMenu;

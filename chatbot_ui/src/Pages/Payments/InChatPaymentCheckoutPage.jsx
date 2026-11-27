@@ -1,5 +1,5 @@
-import React, { useState, useEffect } from 'react';
-import { useParams, useNavigate } from 'react-router';
+import React, { useState, useEffect, useCallback } from 'react';
+import { useParams } from 'react-router';
 import api from '../../services/api';
 import {
   CreditCard,
@@ -14,7 +14,6 @@ import {
 
 export default function InChatPaymentCheckoutPage() {
   const { orderId } = useParams();
-  const navigate = useNavigate();
   const [order, setOrder] = useState(null);
   const [loading, setLoading] = useState(true);
   const [paying, setPaying] = useState(false);
@@ -32,11 +31,7 @@ export default function InChatPaymentCheckoutPage() {
   // The checkout link carries an unguessable token (?t=...); the API refuses the order without it.
   const orderToken = new URLSearchParams(window.location.search).get('t') || '';
 
-  useEffect(() => {
-    fetchOrder();
-  }, [orderId]);
-
-  const fetchOrder = async () => {
+  const fetchOrder = useCallback(async () => {
     setLoading(true);
     try {
       const res = await api.get(`/payments/order/${orderId}`, { params: { t: orderToken } });
@@ -56,7 +51,11 @@ export default function InChatPaymentCheckoutPage() {
     } finally {
       setLoading(false);
     }
-  };
+  }, [orderId, orderToken]);
+
+  useEffect(() => {
+    fetchOrder();
+  }, [fetchOrder]);
 
   const handlePay = async (e) => {
     e.preventDefault();

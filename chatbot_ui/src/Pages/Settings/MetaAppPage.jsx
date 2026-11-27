@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useRef } from 'react';
+import { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { Eye, EyeOff, Copy, Check, Info, AlertCircle, RefreshCw, Key, Sparkles, Save, Radio, Sliders, MessageCircle, ArrowLeftRight } from 'lucide-react';
 import AppLayout from '../../Layout/AppLayout';
 import { metaAppAPI } from '../../services/api';
@@ -209,12 +209,7 @@ export default function MetaAppPage({ embedded = false, forcedPlatformGroup = nu
     }
   };
 
-  const showToast = (msg, type = 'success') => {
-    if (type === 'error') notify.error(msg);
-    else notify.success(msg);
-  };
-
-  const fetchAppNameFromCredentials = async (appId, appSecret, notifyUser = false) => {
+  const fetchAppNameFromCredentials = useCallback(async (appId, appSecret, notifyUser = false) => {
     const cleanId = appId?.trim();
     const cleanSecret = appSecret?.trim();
     if (!cleanId || !cleanSecret || cleanId.length < 6 || cleanSecret.length < 10) return;
@@ -240,7 +235,7 @@ export default function MetaAppPage({ embedded = false, forcedPlatformGroup = nu
     } finally {
       setFetchingAppName(false);
     }
-  };
+  }, [platformGroup]);
 
   useEffect(() => {
     const cleanId = form.appId?.trim();
@@ -254,7 +249,7 @@ export default function MetaAppPage({ embedded = false, forcedPlatformGroup = nu
         return () => clearTimeout(timer);
       }
     }
-  }, [form.appId, form.appSecret]);
+  }, [form.appId, form.appSecret, fetchAppNameFromCredentials]);
 
   const [copyingOther, setCopyingOther] = useState(false);
 
@@ -277,7 +272,7 @@ export default function MetaAppPage({ embedded = false, forcedPlatformGroup = nu
         systemUserToken: otherSettings.system_user_token || f.systemUserToken,
       }));
       notify.success(`Credentials copied from ${otherLabel} App! Click "Save Settings" below to apply.`);
-    } catch (err) {
+    } catch {
       notify.error('Failed to load credentials from other app.');
     } finally {
       setCopyingOther(false);

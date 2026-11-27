@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
 import {
-  Users, MessageSquare, Clock, X, Plus, Bot, Pause, ShieldCheck, ShieldOff,
+  Users, MessageSquare, Clock, X, Plus, Bot, Pause, ShieldCheck, ShieldOff, ShieldAlert, Trash2,
   Tag, Zap, SlidersHorizontal,
 } from 'lucide-react';
 import { contactAPI, sequenceAPI, labelAPI, customFieldAPI } from '../../services/api';
@@ -47,6 +47,25 @@ export default function SubscriberDetailDrawer({ contact, availableLabels, onClo
     try {
       await sequenceAPI.unsubscribe(seq.sequence_id, { contactId: contact.id });
       setSequences((prev) => prev.map((s) => (s.id === seq.id ? { ...s, status: 'STOPPED' } : s)));
+    } catch { /* no-op */ }
+  };
+
+  const handleRemoveSequence = async (seq) => {
+    try {
+      await contactAPI.removeSequence(contact.id, seq.sequence_id);
+      setSequences((prev) => prev.filter((s) => s.id !== seq.id));
+    } catch { /* no-op */ }
+  };
+
+  const handleToggleSpam = async () => {
+    try {
+      if (contact.is_spam) {
+        await contactAPI.unmarkSpam(contact.id);
+        onContactPatched?.({ ...contact, is_spam: 0, spam_reason: null });
+      } else {
+        await contactAPI.markSpam(contact.id);
+        onContactPatched?.({ ...contact, is_spam: 1 });
+      }
     } catch { /* no-op */ }
   };
 
@@ -157,6 +176,19 @@ export default function SubscriberDetailDrawer({ contact, availableLabels, onClo
                 <span style={chip}>
                   {contact.bot_paused === 1 ? <Pause size={12} /> : <Bot size={12} />} {contact.bot_paused === 1 ? 'Bot Paused' : 'Bot Active'}
                 </span>
+                <button
+                  onClick={handleToggleSpam}
+                  style={{
+                    ...chip,
+                    cursor: 'pointer',
+                    background: contact.is_spam ? '#ffe4e6' : 'var(--bg-base)',
+                    color: contact.is_spam ? '#e11d48' : 'var(--text-secondary)',
+                    borderColor: contact.is_spam ? '#fda4af' : 'var(--border)',
+                  }}
+                  title={contact.is_spam ? 'Marked as spam — bot will not reply. Click to unmark.' : 'Click to mark as spam'}
+                >
+                  <ShieldAlert size={12} /> {contact.is_spam ? 'Spam' : 'Mark Spam'}
+                </button>
               </div>
             </div>
             <button onClick={() => onNavigateInbox?.(contact)} className="btn btn-primary" style={{ padding: '8px 14px', borderRadius: 8, fontSize: '0.82rem', display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
@@ -320,11 +352,16 @@ export default function SubscriberDetailDrawer({ contact, availableLabels, onClo
                           {s.status === 'ACTIVE' && s.next_run_at ? `Next message: ${fmtDate(s.next_run_at)}` : s.status === 'COMPLETED' ? 'Completed' : 'Stopped'}
                         </div>
                       </div>
-                      {s.status === 'ACTIVE' && (
-                        <button type="button" onClick={() => handleStopSequence(s)} style={{ padding: '5px 10px', borderRadius: 7, border: '1px solid var(--border)', background: 'var(--bg-surface)', color: 'var(--text-secondary)', fontSize: '0.72rem', fontWeight: 700, cursor: 'pointer' }}>
-                          Stop
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                        {s.status === 'ACTIVE' && (
+                          <button type="button" onClick={() => handleStopSequence(s)} style={{ padding: '5px 10px', borderRadius: 7, border: '1px solid var(--border)', background: 'var(--bg-surface)', color: 'var(--text-secondary)', fontSize: '0.72rem', fontWeight: 700, cursor: 'pointer' }}>
+                            Stop
+                          </button>
+                        )}
+                        <button type="button" onClick={() => handleRemoveSequence(s)} style={{ padding: '5px 8px', borderRadius: 7, border: '1px solid var(--border)', background: 'transparent', color: '#ef4444', fontSize: '0.72rem', fontWeight: 700, cursor: 'pointer' }} title="Remove sequence from subscriber">
+                          Remove
                         </button>
-                      )}
+                      </div>
                     </div>
                   ))}
                 </div>

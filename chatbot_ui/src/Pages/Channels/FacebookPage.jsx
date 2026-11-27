@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import useUrlState from '../../hooks/useUrlState';
 import AppLayout from '../../Layout/AppLayout';
 import ChannelBreadcrumb from '../../Components/Common/ChannelBreadcrumb';
@@ -55,9 +55,6 @@ export default function FacebookPage({ embedded = false }) {
   const [fbUserToken, setFbUserToken] = useState('');
   const [importing, setImporting] = useState(false);
   const [loginLoading, setLoginLoading] = useState(false);
-  const [showManual, setShowManual] = useState(false);
-  const [manualForm, setManualForm] = useState({ name: '', fbPageId: '', fbPageName: '', accessToken: '' });
-  const [manualSaving, setManualSaving] = useState(false);
 
   // Connect flow: 'list' | 'choose_method' | 'oauth' | 'token'
   const [pagesView, setPagesView] = useUrlState('view', 'list', { allowed: ['list', 'oauth', 'token'] });
@@ -72,7 +69,7 @@ export default function FacebookPage({ embedded = false }) {
   };
 
   // ── Load Connected Pages ──
-  const fetchConnected = async () => {
+  const fetchConnected = useCallback(async () => {
     setLoadingConnected(true);
     try {
       const res = await channelAPI.getFacebook();
@@ -82,11 +79,11 @@ export default function FacebookPage({ embedded = false }) {
     } finally {
       setLoadingConnected(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
     fetchConnected();
-  }, []);
+  }, [fetchConnected]);
 
   // ── Facebook SDK Login & Page Fetch ──
   const handleFBLogin = () => {

@@ -6,18 +6,10 @@ import { requireModule, assertLimit } from "../utils/entitlements.js";
 import { emitToAgency } from "../utils/socket.js";
 import { canUsePublicBooking } from "../utils/publicBooking.js";
 import { getBookingSettings, saveBookingSettings, cleanBookingSettings } from "../utils/appointmentAvailability.js";
+import { allocateAppointmentSlot, SlotUnavailableError } from "../utils/appointmentSlotAllocation.js";
 import { stripe } from "../services/stripeService.js";
 
 const router = express.Router();
-
-/** Live WhatsApp booking holds on a slot (utils/appointmentAvailability.js). Call after locking the slot row. */
-async function liveHolds(conn, slotId) {
-  const [[{ n }]] = await conn.query(
-    "SELECT COUNT(*) AS n FROM appointment_slot_holds WHERE slot_id = ? AND status = 'ACTIVE' AND expires_at > NOW()",
-    [slotId]
-  );
-  return Number(n);
-}
 
 // ─── 1. PUBLIC CHANNEL / BOT / WEBCHAT BOOKING ENDPOINT ──────────────────────
 // Used by WhatsApp bot flow nodes, Webchat widgets, and public booking page
@@ -78,41 +70,20 @@ router.post("/appointments/book-public", async (req, res) => {
     let finalTime = appointment_time;
     let targetSlotId = slot_id || null;
 
-    // 1. If slot_id provided, verify slot availability
     if (slot_id) {
-      const [slots] = await conn.query(
-        "SELECT id, staff_id, slot_date, start_time, max_capacity, booked_count FROM appointment_slots WHERE id = ? AND agency_id = ? AND is_active = 1 FOR UPDATE",
-        [slot_id, agency_id]
-      );
-
-      if (!slots.length) {
-        await conn.rollback();
-        return res.status(400).json({ success: false, message: "Selected time slot is no longer available" });
-      }
-
-      const slot = slots[0];
-      // Places held by WhatsApp subscribers who are confirming / paying count as taken.
-      const held = await liveHolds(conn, slot.id);
-      if (slot.booked_count + held >= slot.max_capacity) {
-        await conn.rollback();
-        return res.status(400).json({ success: false, message: "Selected time slot is already fully booked" });
-      }
-
+      const slot = await allocateAppointmentSlot(conn, agency_id, null, { slot_id, status: "scheduled" });
       finalDate = slot.slot_date;
       finalTime = slot.start_time;
-      if (!finalStaffId && slot.staff_id) finalStaffId = slot.staff_id;
-
-      // Increment booked count
-      await conn.query("UPDATE appointment_slots SET booked_count = booked_count + 1 WHERE id = ?", [slot.id]);
+      finalStaffId = slot.staff_id ?? finalStaffId;
     } else if (finalDate && finalTime) {
-      // Try to find a matching slot for this date and time
-      const [matchingSlots] = await conn.query(
-        "SELECT id, booked_count, max_capacity FROM appointment_slots WHERE agency_id = ? AND slot_date = ? AND start_time = ? AND is_active = 1 FOR UPDATE",
-        [agency_id, finalDate, finalTime]
+      const [[slot]] = await conn.query(
+        "SELECT id FROM appointment_slots WHERE agency_id = ? AND slot_date = ? AND start_time = ? AND is_active = 1 AND (? IS NULL OR staff_id = ?) ORDER BY id LIMIT 1",
+        [agency_id, finalDate, finalTime, finalStaffId, finalStaffId]
       );
-      if (matchingSlots.length > 0 && matchingSlots[0].booked_count + (await liveHolds(conn, matchingSlots[0].id)) < matchingSlots[0].max_capacity) {
-        targetSlotId = matchingSlots[0].id;
-        await conn.query("UPDATE appointment_slots SET booked_count = booked_count + 1 WHERE id = ?", [targetSlotId]);
+      if (slot) {
+        const allocated = await allocateAppointmentSlot(conn, agency_id, null, { slot_id: slot.id, status: "scheduled" });
+        targetSlotId = allocated.id;
+        finalStaffId = allocated.staff_id ?? finalStaffId;
       }
     }
 
@@ -197,6 +168,7 @@ router.post("/appointments/book-public", async (req, res) => {
     });
   } catch (err) {
     await conn.rollback();
+    if (err instanceof SlotUnavailableError) return res.status(err.status).json({ success: false, message: err.message });
     console.error("[PUBLIC BOOK APPOINTMENT ERROR]", err);
     return res.status(500).json({ success: false, message: "Failed to process appointment booking" });
   } finally {
@@ -458,16 +430,7 @@ router.post("/appointments", async (req, res) => {
     const cleanContactId = contact_id ? parseInt(contact_id) : null;
     const cleanEmail = customer_email && String(customer_email).trim() ? String(customer_email).trim() : null;
 
-    if (cleanSlotId) {
-      const [slots] = await conn.query(
-        "SELECT id, booked_count, max_capacity FROM appointment_slots WHERE id = ? AND agency_id = ? FOR UPDATE",
-        [cleanSlotId, agencyId]
-      );
-      if (slots.length && slots[0].booked_count < slots[0].max_capacity) {
-        await conn.query("UPDATE appointment_slots SET booked_count = booked_count + 1 WHERE id = ?", [cleanSlotId]);
-      }
-    }
-
+    const slot = await allocateAppointmentSlot(conn, agencyId, null, { slot_id: cleanSlotId, status });
     const [result] = await conn.query(
       `INSERT INTO appointments (
         agency_id, service_id, contact_id, staff_id, slot_id,
@@ -476,9 +439,9 @@ router.post("/appointments", async (req, res) => {
         duration, fee, payment_status, channel, status, notes, booking_source
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'AGENT')`,
       [
-        agencyId, cleanServiceId, cleanContactId, cleanStaffId, cleanSlotId,
+        agencyId, cleanServiceId, cleanContactId, slot ? slot.staff_id : cleanStaffId, cleanSlotId,
         customer_name, customer_phone, cleanEmail,
-        service_name, appointment_date, appointment_time,
+        service_name, slot?.slot_date ?? appointment_date, slot?.start_time ?? appointment_time,
         parseInt(duration) || 30, parseFloat(fee) || 0, payment_status || "unpaid", channel || "MANUAL", status || "scheduled", notes || null
       ]
     );
@@ -503,6 +466,7 @@ router.post("/appointments", async (req, res) => {
     });
   } catch (err) {
     await conn.rollback();
+    if (err instanceof SlotUnavailableError) return res.status(err.status).json({ success: false, message: err.message });
     console.error("[CREATE APPOINTMENT ERROR]", err);
     return res.status(500).json({ success: false, message: "Failed to create appointment" });
   } finally {
@@ -548,21 +512,11 @@ router.put("/appointments/:id", async (req, res) => {
 
     const prev = existing[0];
 
-    // If slot changed, adjust capacity on old and new slots
-    if (slot_id !== undefined && slot_id !== prev.slot_id) {
-      if (prev.slot_id && prev.status !== "cancelled") {
-        await conn.query(
-          "UPDATE appointment_slots SET booked_count = GREATEST(0, booked_count - 1) WHERE id = ?",
-          [prev.slot_id]
-        );
-      }
-      if (slot_id) {
-        await conn.query(
-          "UPDATE appointment_slots SET booked_count = booked_count + 1 WHERE id = ?",
-          [slot_id]
-        );
-      }
-    }
+    const nextSlotId = slot_id === undefined ? prev.slot_id : (slot_id || null);
+    const slot = await allocateAppointmentSlot(conn, agencyId, prev, {
+      slot_id: nextSlotId,
+      status: status ?? prev.status,
+    });
 
     const updates = [];
     const params = [];
@@ -572,12 +526,12 @@ router.put("/appointments/:id", async (req, res) => {
     if (customer_email !== undefined) { updates.push("customer_email = ?"); params.push(customer_email); }
     if (service_id !== undefined) { updates.push("service_id = ?"); params.push(service_id || null); }
     if (service_name !== undefined) { updates.push("service_name = ?"); params.push(service_name); }
-    if (appointment_date !== undefined) { updates.push("appointment_date = ?"); params.push(appointment_date); }
-    if (appointment_time !== undefined) { updates.push("appointment_time = ?"); params.push(appointment_time); }
+    if (slot || appointment_date !== undefined) { updates.push("appointment_date = ?"); params.push(slot?.slot_date ?? appointment_date); }
+    if (slot || appointment_time !== undefined) { updates.push("appointment_time = ?"); params.push(slot?.start_time ?? appointment_time); }
     if (duration !== undefined) { updates.push("duration = ?"); params.push(parseInt(duration)); }
     if (fee !== undefined) { updates.push("fee = ?"); params.push(parseFloat(fee)); }
     if (payment_status !== undefined) { updates.push("payment_status = ?"); params.push(payment_status); }
-    if (staff_id !== undefined) { updates.push("staff_id = ?"); params.push(staff_id || null); }
+    if (slot || staff_id !== undefined) { updates.push("staff_id = ?"); params.push(slot ? slot.staff_id : (staff_id || null)); }
     if (slot_id !== undefined) { updates.push("slot_id = ?"); params.push(slot_id || null); }
     if (notes !== undefined) { updates.push("notes = ?"); params.push(notes); }
     if (status !== undefined) { updates.push("status = ?"); params.push(status); }
@@ -596,6 +550,7 @@ router.put("/appointments/:id", async (req, res) => {
     return res.json({ success: true, message: "Appointment updated successfully" });
   } catch (err) {
     await conn.rollback();
+    if (err instanceof SlotUnavailableError) return res.status(err.status).json({ success: false, message: err.message });
     console.error("[UPDATE APPOINTMENT ERROR]", err);
     return res.status(500).json({ success: false, message: "Failed to update appointment" });
   } finally {
@@ -630,19 +585,7 @@ router.put("/appointments/:id/status", async (req, res) => {
 
     const prev = existing[0];
 
-    // If changing to cancelled and was associated with a slot, free the slot capacity
-    if (status === "cancelled" && prev.status !== "cancelled" && prev.slot_id) {
-      await conn.query(
-        "UPDATE appointment_slots SET booked_count = GREATEST(0, booked_count - 1) WHERE id = ?",
-        [prev.slot_id]
-      );
-    } else if (prev.status === "cancelled" && status !== "cancelled" && prev.slot_id) {
-      // Re-activating previously cancelled booking
-      await conn.query(
-        "UPDATE appointment_slots SET booked_count = booked_count + 1 WHERE id = ?",
-        [prev.slot_id]
-      );
-    }
+    await allocateAppointmentSlot(conn, agencyId, prev, { slot_id: prev.slot_id, status });
 
     await conn.query(
       "UPDATE appointments SET status = ?, cancellation_reason = ? WHERE id = ?",
@@ -658,6 +601,7 @@ router.put("/appointments/:id/status", async (req, res) => {
     return res.json({ success: true, message: `Appointment status updated to ${status}` });
   } catch (err) {
     await conn.rollback();
+    if (err instanceof SlotUnavailableError) return res.status(err.status).json({ success: false, message: err.message });
     console.error("[UPDATE APPOINTMENT STATUS ERROR]", err);
     return res.status(500).json({ success: false, message: "Failed to update appointment status" });
   } finally {
@@ -675,7 +619,7 @@ router.delete("/appointments/:id", async (req, res) => {
     await conn.beginTransaction();
 
     const [existing] = await conn.query(
-      "SELECT id, slot_id, status FROM appointments WHERE id = ? AND agency_id = ?",
+      "SELECT id, slot_id, status FROM appointments WHERE id = ? AND agency_id = ? FOR UPDATE",
       [id, agencyId]
     );
 
@@ -685,12 +629,7 @@ router.delete("/appointments/:id", async (req, res) => {
     }
 
     const item = existing[0];
-    if (item.slot_id && item.status !== "cancelled") {
-      await conn.query(
-        "UPDATE appointment_slots SET booked_count = GREATEST(0, booked_count - 1) WHERE id = ?",
-        [item.slot_id]
-      );
-    }
+    await allocateAppointmentSlot(conn, agencyId, item, null);
 
     await conn.query("DELETE FROM appointments WHERE id = ?", [id]);
 

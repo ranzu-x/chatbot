@@ -23,7 +23,8 @@ import botRoutes from "./routes/bots.js";
 import metaAppRoutes from "./routes/metaapp.js";
 import metaAppPoolRoutes from "./routes/metaapppool.js";
 import tiktokAppRoutes from "./routes/tiktokapp.js";
-import webhookRoutes from "./routes/webhook.js";
+import webhookRoutes, { startWebhookWorker } from "./routes/webhook.js";
+import { startPaymentFollowUpWorker } from "./services/chatPaymentService.js";
 import whatsappFlowEndpointRoutes from "./routes/whatsappFlowEndpoint.js";
 import flowRoutes from "./routes/flows.js";
 import webchatRoutes from "./routes/webchat.js";
@@ -155,6 +156,8 @@ startCrmSyncScheduler();
 startTelegramGroupScheduler();
 startMessageRetentionScheduler();
 startAppointmentHoldScheduler();
+startWebhookWorker();
+startPaymentFollowUpWorker();
 
 // ─── Middleware ────────────────────────────────────────────────────────────────
 app.use(

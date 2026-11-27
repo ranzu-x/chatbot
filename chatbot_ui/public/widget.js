@@ -584,7 +584,9 @@
         if ("Notification" in window && Notification.permission === "default") {
           Notification.requestPermission();
         }
-      } catch (e) {}
+      } catch {
+        // Notification permission request error ignored
+      }
     }
 
     function notifyIncoming(msg) {
@@ -615,7 +617,9 @@
             n.close();
           };
         }
-      } catch (e) {}
+      } catch {
+        // Notification display error ignored
+      }
     }
 
     document.addEventListener("visibilitychange", () => {
@@ -1159,14 +1163,14 @@
     }
 
     function initSocketConnection() {
-      if (typeof io === "undefined") {
+      if (typeof window.io === "undefined") {
         setTimeout(initSocketConnection, 500);
         return;
       }
 
       if (socket) return;
 
-      socket = io(backendUrl, {
+      socket = window.io(backendUrl, {
         transports: ["websocket", "polling"],
       });
 

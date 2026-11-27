@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router';
 import { io } from 'socket.io-client';
 import api, { myNotificationsAPI } from '../services/api';
@@ -37,6 +37,11 @@ export function NotificationProvider({ children }) {
   const navigate = useNavigate();
   const { user } = useAuth();
 
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
+
+  const handleIncomingAlertRef = useRef(null);
+
   // Connects once someone is logged in (and again if a different user logs in): the server only
   // delivers alerts to a connection it has verified, so a socket opened before login gets nothing.
   useEffect(() => {
@@ -53,15 +58,15 @@ export function NotificationProvider({ children }) {
     });
 
     socket.on('agent:alert', (data) => {
-      handleIncomingAlert(data);
+      handleIncomingAlertRef.current?.(data);
     });
 
     refreshInbox();
     // Sent by the Super Admin (User Manager → Send notification).
     socket.on('user_notification', (data) => {
       refreshInbox();
-      if (settings.soundEnabled) playNotificationSound('message');
-      if (settings.pushEnabled && typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
+      if (settingsRef.current.soundEnabled) playNotificationSound('message');
+      if (settingsRef.current.pushEnabled && typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
         new Notification(data.title || 'New notification', { body: data.body || '', icon: '/favicon.ico' });
       }
     });
@@ -69,7 +74,7 @@ export function NotificationProvider({ children }) {
     return () => {
       socket.disconnect();
     };
-  }, [user?.id]);
+  }, [user]);
 
   const refreshInbox = async () => {
     try {
@@ -134,6 +139,7 @@ export function NotificationProvider({ children }) {
       setActiveAlert(null);
     }, 6000);
   };
+  handleIncomingAlertRef.current = handleIncomingAlert;
 
   const requestBrowserPermission = async () => {
     if (typeof window !== 'undefined' && 'Notification' in window) {

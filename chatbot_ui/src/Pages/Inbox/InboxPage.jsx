@@ -1,4 +1,7 @@
-import React, { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import useConversationHistory from './useConversationHistory';
+import useInboxComposer from './useInboxComposer';
+import useInboxLiveUpdates from './useInboxLiveUpdates';
 import { chatHeaderIdentifier } from './chatHeaderIdentifier';
 import SubscriberInfoBanner from '../../Components/Inbox/SubscriberInfoBanner';
 import MessageSearchPanel from '../../Components/Inbox/MessageSearchPanel';
@@ -6,7 +9,6 @@ import { highlightParts } from '../../Components/Inbox/highlightParts';
 import AppLayout from '../../Layout/AppLayout';
 import {
   conversationAPI,
-  uploadAPI,
   cannedResponseAPI,
   contactAPI,
   agencyAPI,
@@ -25,7 +27,6 @@ import CreateCannedModal from '../../Components/Inbox/CreateCannedModal';
 import AssignTeamModal from '../../Components/Inbox/AssignTeamModal';
 import FollowUpPanel from '../../Components/Inbox/FollowUpPanel';
 import FollowUpAlerts from '../../Components/Inbox/FollowUpAlerts';
-import { socketAuth } from '../../utils/socketAuth';
 import WhatsAppCallPanel from '../../Components/Inbox/WhatsAppCallPanel';
 import WaitingBadge from '../../Components/Inbox/WaitingBadge';
 import TranscriptLine from '../../Components/Inbox/TranscriptLine';
@@ -35,7 +36,6 @@ import useWhatsAppCall from '../../hooks/useWhatsAppCall';
 import { useAuth } from '../../Provider/AuthContext';
 import { useLayout } from '../../Provider/LayoutContext';
 import AiAssistBar from '../../Components/Inbox/AiAssistBar';
-import io from 'socket.io-client';
 import {
   MessageSquare,
   MessageCircle,
@@ -71,6 +71,7 @@ import {
   BellOff,
   Ban,
   Shield,
+  ShieldAlert,
   CheckCircle2,
   Smile,
   Image as ImageIcon,
@@ -964,29 +965,7 @@ export default function InboxPage() {
   const [convHasMore, setConvHasMore] = useState(false);
   const [loadingMoreConvs, setLoadingMoreConvs] = useState(false);
   const [selectedConv, setSelectedConv] = useState(null);
-  const [messages, setMessages] = useState([]);
-  const [msgLoading, setMsgLoading] = useState(false);
-  // Incremental message history — the server caps the initial load to the
-  // most recent 50; older messages load on scroll-up via GET
-  // /conversations/:id/messages?before=...
-  const [hasMoreMessages, setHasMoreMessages] = useState(false);
-  const [loadingOlderMessages, setLoadingOlderMessages] = useState(false);
-  // After jumping to a search result the list is a window in the middle of
-  // the history: newer messages exist below it (GET …/messages?after=…).
-  // While that's true, live messages aren't appended (they'd leave a gap).
-  const [hasNewerMessages, setHasNewerMessages] = useState(false);
-  const [loadingNewerMessages, setLoadingNewerMessages] = useState(false);
-  const [newWhileDetached, setNewWhileDetached] = useState(0);
-  const hasNewerRef = useRef(false);
-  useEffect(() => { hasNewerRef.current = hasNewerMessages; }, [hasNewerMessages]);
-  // Message retention (server deletes messages older than retentionDays).
-  const [historyInfo, setHistoryInfo] = useState({ retentionDays: 0, prunedAt: null });
   const [showMessageSearch, setShowMessageSearch] = useState(false);
-  const [highlightedMsg, setHighlightedMsg] = useState(null); // { id, tokens }
-  const [messageText, setMessageText] = useState('');
-  const [sending, setSending] = useState(false);
-  const [sendError, setSendError] = useState('');
-  const [uploading, setUploading] = useState(false);
 
   const [viewFilter, setViewFilter] = useState('all'); // 'all' | 'unread' | 'important' | 'resolved' | 'archived' | 'blocked' | 'noreply'
   const viewFilterRef = useRef(viewFilter);
@@ -1195,15 +1174,6 @@ export default function InboxPage() {
   const [showRewriteMenu, setShowRewriteMenu] = useState(false);
   const [rewriting, setRewriting] = useState(false);
 
-  // Auto-resize composer textarea to fit multi-line content as user types
-  useEffect(() => {
-    if (messageInputRef.current) {
-      messageInputRef.current.style.height = 'auto';
-      const nextHeight = Math.min(Math.max(messageInputRef.current.scrollHeight, 40), 160);
-      messageInputRef.current.style.height = `${nextHeight}px`;
-    }
-  }, [messageText]);
-
   // Fast subscriber search (GET /contacts/search) — finds ANY subscriber the
   // agency has, even one with no open conversation yet, unlike the plain
   // `search` box above which only filters conversations already loaded on
@@ -1212,9 +1182,6 @@ export default function InboxPage() {
   const [fastSearching, setFastSearching] = useState(false);
   const fastSearchTimeout = useRef(null);
 
-  const messagesEndRef = useRef(null);
-  const messagesContainerRef = useRef(null);
-  const fileInputRef = useRef(null);
   const searchInputRef = useRef(null);
   const messageInputRef = useRef(null);
 
@@ -1359,7 +1326,6 @@ export default function InboxPage() {
   // through conversations quickly, an older, slower response used to land
   // last and overwrite the newer one (wrong messages under the wrong chat).
   const convsLoadSeq = useRef(0);
-  const messagesLoadSeq = useRef(0);
 
   // Load conversations list
   const loadConversations = useCallback(async () => {
@@ -1374,6 +1340,8 @@ export default function InboxPage() {
         params.archived = true;
       } else if (viewFilter === 'blocked') {
         params.blocked = true;
+      } else if (viewFilter === 'spam') {
+        params.spam = true;
       } else if (viewFilter === 'noreply') {
         params.noReply = true;
       } else if (viewFilter === 'resolved') {
@@ -1418,6 +1386,8 @@ export default function InboxPage() {
         params.archived = true;
       } else if (viewFilter === 'blocked') {
         params.blocked = true;
+      } else if (viewFilter === 'spam') {
+        params.spam = true;
       } else if (viewFilter === 'noreply') {
         params.noReply = true;
       } else if (viewFilter === 'resolved') {
@@ -1451,60 +1421,51 @@ export default function InboxPage() {
     loadConversations();
   }, [loadConversations]);
 
-  // Load messages and subscriber info
-  const loadMessages = useCallback(async (convId) => {
-    if (!convId) return;
-    const seq = ++messagesLoadSeq.current;
-    setMsgLoading(true);
-    try {
-      const res = await conversationAPI.getOne(convId);
-      if (seq !== messagesLoadSeq.current) return; // agent already moved on to another chat
-      const data = res.data;
-      setMessages(data.messages || []);
-      setHasMoreMessages(Boolean(data.hasMoreMessages));
-      setHasNewerMessages(false);
-      hasNewerRef.current = false;
-      setNewWhileDetached(0);
-      setHighlightedMsg(null);
-      setHistoryInfo({ retentionDays: Number(data.retentionDays) || 0, prunedAt: data.historyPrunedAt || null });
-      const conv = data.conversation || data;
-      setSelectedConv(conv);
-      setConvStatus(conv.status || 'OPEN');
-      setBotPaused(Boolean(conv.bot_paused || conv.botPaused || conv.contactBotPaused));
-      setContactLabels(conv.contactLabels || []);
-      setContactNotes(data.notes || []);
-      try {
-        sessionStorage.setItem(SELECTED_CONVERSATION_KEY, String(convId));
-      } catch {
-        // Storage unavailable (private browsing, etc) — selection just won't survive a refresh
-      }
+  const onConversationLoaded = useCallback((data, convId) => {
+  const conv = data.conversation || data;
+  setSelectedConv(conv);
+  setConvStatus(conv.status || 'OPEN');
+  setBotPaused(Boolean(conv.bot_paused || conv.botPaused || conv.contactBotPaused));
+  setContactLabels(conv.contactLabels || []);
+  setContactNotes(data.notes || []);
+  try {
+    sessionStorage.setItem(SELECTED_CONVERSATION_KEY, String(convId));
+  } catch {
+    // Storage unavailable (private browsing, etc) — selection just won't survive a refresh
+  }
 
-      // Custom field values for this subscriber
-      const contactId = conv.contact_id || conv.contactId;
-      if (contactId) {
-        customFieldAPI.getForContact(contactId).then((cfRes) => {
-          const fields = cfRes.data?.fields || [];
-          const values = {};
-          for (const f of fields) values[f.field_id] = f.value ?? '';
-          setCustomFieldValues(values);
-        }).catch(() => setCustomFieldValues({}));
+  // Custom field values for this subscriber
+  const contactId = conv.contact_id || conv.contactId;
+  if (contactId) {
+    customFieldAPI.getForContact(contactId).then((cfRes) => {
+      const fields = cfRes.data?.fields || [];
+      const values = {};
+      for (const f of fields) values[f.field_id] = f.value ?? '';
+      setCustomFieldValues(values);
+    }).catch(() => setCustomFieldValues({}));
 
-        // Completed User Input Flow submissions (the full answer set per run)
-        contactAPI.getFormResponses(contactId)
-          .then((r) => setFormResponses(r.data?.responses || []))
-          .catch(() => setFormResponses([]));
+    // Completed User Input Flow submissions (the full answer set per run)
+    contactAPI.getFormResponses(contactId)
+      .then((r) => setFormResponses(r.data?.responses || []))
+      .catch(() => setFormResponses([]));
 
-        contactAPI.getSequences(contactId)
-          .then((r) => setContactSequences(r.data?.sequences || []))
-          .catch(() => setContactSequences([]));
+    contactAPI.getSequences(contactId)
+      .then((r) => setContactSequences(r.data?.sequences || []))
+      .catch(() => setContactSequences([]));
 
-      }
-    } catch (err) {
-      console.error('Failed to load conversation details', err);
-    } finally {
-      if (seq === messagesLoadSeq.current) setMsgLoading(false);
-    }
+  }
   }, []);
+
+  const {
+    messages, setMessages, msgLoading, historyInfo,
+    hasMoreMessages, loadingOlderMessages, loadOlderMessages,
+    hasNewerMessages, hasNewerRef,
+    loadingNewerMessages, loadNewerMessages, newWhileDetached, setNewWhileDetached,
+    highlightedMsg, messagesEndRef, messagesContainerRef, handleMessagesScroll,
+    loadMessages, jumpToLatest, jumpToMessage,
+  } = useConversationHistory({
+    selectedId, selectedIdRef, onConversationLoaded,
+  });
 
   // Open the chat named in ?conv= (notification / call pop-up links), else restore
   // the previously selected subscriber after a page refresh (once, on mount).
@@ -1587,303 +1548,21 @@ export default function InboxPage() {
     return () => document.removeEventListener('visibilitychange', onVisible);
   }, []);
 
-  // Socket.io Real-time connection with strict deduplication
-  useEffect(() => {
-    if (!user) return;
+  const refreshContactSequences = useCallback(() => {
+    const contactId = selectedContactIdRef.current;
+    if (!contactId) return;
+    contactAPI.getSequences(contactId).then((r) => setContactSequences(r.data?.sequences || [])).catch(() => {});
+  }, []);
 
-    let socketUrl = import.meta.env.VITE_SOCKET_URL;
-    if (!socketUrl) {
-      const apiUrl = import.meta.env.VITE_API_URL || '';
-      if (apiUrl.startsWith('http')) {
-        socketUrl = apiUrl.replace('/api/v1', '');
-      } else {
-        socketUrl = undefined; // lets socket.io use current origin and Vite proxy
-      }
-    }
-
-    // The server works out who this is from the login token; it ignores anything the browser claims.
-    const socket = io(socketUrl, {
-      auth: socketAuth(),
-      transports: ['websocket', 'polling'],
-    });
-
-    // Anything emitted while the socket was down is gone for good, so after a
-    // reconnect (laptop sleep, network blip, server restart) re-fetch the list
-    // and the open conversation instead of silently showing stale data.
-    socket.io.on('reconnect', () => {
-      loadConversationsRef.current();
-      if (selectedIdRef.current) loadMessages(selectedIdRef.current);
-    });
-
-    socket.on('new_message', (data) => {
-      const incoming = data.message;
-      const isOpenConv = String(data.conversationId) === String(selectedIdRef.current);
-      if (isOpenConv && incoming) {
-        if (incoming.direction === 'INBOUND') {
-          setSelectedConv((prev) => (prev ? { ...prev, lastInboundAt: incoming.created_at, last_inbound_at: incoming.created_at } : prev));
-          // The list badge was zeroed locally but the server's unread count kept
-          // growing, so the chat came back as "unread" after a reload. Only mark
-          // it read if the agent can actually see it; otherwise wait for focus.
-          if (document.hidden) {
-            unreadWhileHiddenRef.current = String(data.conversationId);
-          } else {
-            conversationAPI.markRead(data.conversationId).catch(() => {});
-          }
-        }
-        // Viewing an older window (search jump): don't tack the live message
-        // onto it — the "Jump to latest" bar counts it instead.
-        if (hasNewerRef.current) {
-          setNewWhileDetached((n) => n + 1);
-        } else setMessages((prev) => {
-          const isDuplicate = prev.some((m) => {
-            if (m.id && incoming.id && String(m.id) === String(incoming.id)) return true;
-            if (m._id && incoming._id && String(m._id) === String(incoming._id)) return true;
-            if (m.external_msg_id && incoming.external_msg_id && m.external_msg_id === incoming.external_msg_id) return true;
-            return false;
-          });
-          if (isDuplicate) return prev;
-          return [...prev, incoming];
-        });
-      }
-      // Targeted list-item patch instead of a full re-fetch (this fires on
-      // every single inbound/outbound message — the hottest event in the
-      // Inbox, so a full loadConversations() here was the main scalability
-      // problem the approved performance plan called out). Updates the
-      // preview text, bumps unread count if it's not the open conversation,
-      // and re-sorts by last_message_at — everything the payload already carries.
-      if (!incoming) return;
-      setConversations((prev) => {
-        const idx = prev.findIndex((c) => String(c._id || c.id) === String(data.conversationId));
-        if (idx === -1) return prev; // not in the currently-loaded page(s) — new_conversation handles brand-new ones
-        const patched = {
-          ...prev[idx],
-          lastMessageBody: incoming.body,
-          lastMessageDirection: incoming.direction,
-          lastMessageTime: incoming.created_at,
-          last_message_at: incoming.created_at,
-          ...(incoming.direction === 'INBOUND' ? { lastInboundAt: incoming.created_at, last_inbound_at: incoming.created_at } : {}),
-          // Waiting clock (same rule as the DB trigger): a customer message starts it, a sent reply stops it.
-          awaiting_reply_since: incoming.direction === 'INBOUND'
-            ? (prev[idx].awaiting_reply_since || incoming.created_at)
-            : (incoming.status === 'FAILED' ? prev[idx].awaiting_reply_since : null),
-          unread_count: (isOpenConv && !document.hidden) ? 0 : (Number(prev[idx].unread_count) || 0) + (incoming.direction === 'INBOUND' ? 1 : 0),
-        };
-        const next = [...prev];
-        const inbound = incoming.direction === 'INBOUND';
-        const sort = sortByRef.current;
-        // Keep the live list consistent with the server's sort order:
-        //  - "No reply yet" view: a reply means they don't belong here any more.
-        //  - "Waiting for reply": our reply takes them off the list; a new
-        //    message from them keeps their place (still waiting since earlier).
-        //  - "Last message received": only THEIR messages move a chat up —
-        //    our replies / broadcasts update the preview in place.
-        //  - "Last communicated": anything moves it to the top.
-        if (viewFilterRef.current === 'noreply' && inbound) {
-          next.splice(idx, 1);
-        } else if (sort === 'waiting') {
-          if (inbound) next[idx] = patched; else next.splice(idx, 1);
-        } else if (sort === 'activity' || inbound) {
-          next.splice(idx, 1);
-          next.unshift(patched);
-        } else {
-          next[idx] = patched;
-        }
-        return next;
-      });
-    });
-
-    // A brand-new contact's very first message — the one case new_message's
-    // targeted patch above can't handle (nothing to patch yet), so this is
-    // the sole remaining full-list refresh, and only fires for genuinely new
-    // conversations, not on every message.
-    socket.on('new_conversation', () => {
-      loadConversationsRef.current();
-    });
-
-    // Live tick updates: delivered / read / failed status arriving asynchronously
-    // (e.g. WhatsApp status webhooks) get patched onto the already-rendered message.
-    // A voice message's transcript (made automatically or by a teammate) — utils/transcribe.js.
-    socket.on('message_transcribed', (data) => {
-      if (String(data.conversationId) !== String(selectedIdRef.current)) return;
-      setMessages((prev) => prev.map((m) => (String(m.id) === String(data.messageId) ? { ...m, transcript: data.transcript } : m)));
-    });
-
-    socket.on('message_status_update', (data) => {
-      if (String(data.conversationId) !== String(selectedIdRef.current)) return;
-      setMessages((prev) =>
-        prev.map((m) => {
-          if (String(m.id) !== String(data.messageId)) return m;
-          return {
-            ...m,
-            ...(data.deliveredAt ? { delivered_at: data.deliveredAt } : {}),
-            ...(data.readAt ? { read_at: data.readAt, is_read: true } : {}),
-            ...(data.status ? { status: data.status, failure_stage: data.failureStage, failure_reason: data.failureReason } : {}),
-          };
-        })
-      );
-    });
-
-    socket.on('conversation_updated', (data) => {
-      // Patch the currently-open conversation in place (assign/status/bot-pause changed by
-      // another team member) instead of only refreshing the list — previously this required
-      // a refresh to see reflected in the open detail pane.
-      if (data && String(data.conversationId) === String(selectedIdRef.current)) {
-        const assignedAg = data.assignedToId !== undefined
-          ? agentsListRef.current.find((a) =>
-              String(a.profileId || a.agent_profile_id || a.id) === String(data.assignedToId) ||
-              String(a.userId || a.id) === String(data.assignedToId)
-            )
-          : null;
-        const resolvedName = data.assignedAgentName || assignedAg?.name;
-        setSelectedConv((prev) => (prev ? {
-          ...prev,
-          ...(data.assignedToId !== undefined ? { assigned_to_id: data.assignedToId } : {}),
-          ...(resolvedName !== undefined ? { assignedAgentName: resolvedName } : {}),
-          ...(data.status !== undefined ? { status: data.status } : {}),
-          ...(data.botPaused !== undefined ? { bot_paused: data.botPaused, botPaused: data.botPaused } : {}),
-          ...(data.pauseReason !== undefined ? { pause_reason: data.pauseReason } : {}),
-          ...(data.pausedByName !== undefined ? { pausedByName: data.pausedByName } : {}),
-          ...(data.unread_count !== undefined ? { unread_count: data.unread_count } : {}),
-          ...(data.is_important !== undefined ? { is_important: data.is_important ? 1 : 0 } : {}),
-          ...(data.is_archived !== undefined ? { is_archived: data.is_archived ? 1 : 0 } : {}),
-        } : prev));
-        if (data.status !== undefined) setConvStatus(data.status);
-        if (data.botPaused !== undefined) setBotPaused(Boolean(data.botPaused));
-      }
-      // Targeted list-item patch (assignment / status / pause changes) — no
-      // full re-fetch needed, everything the list row displays is in the payload.
-      setConversations((prev) => prev.map((c) => {
-        if (String(c._id || c.id) !== String(data.conversationId)) return c;
-        const assignedAg = data.assignedToId !== undefined
-          ? agentsListRef.current.find((a) =>
-              String(a.profileId || a.agent_profile_id || a.id) === String(data.assignedToId) ||
-              String(a.userId || a.id) === String(data.assignedToId)
-            )
-          : null;
-        const resolvedName = data.assignedAgentName || assignedAg?.name || (data.assignedToId === null ? null : c.assignedAgentName);
-        return {
-          ...c,
-          ...(data.assignedToId !== undefined ? { assigned_to_id: data.assignedToId, assignedAgentName: resolvedName } : {}),
-          ...(data.status !== undefined ? { status: data.status } : {}),
-          ...(data.botPaused !== undefined ? { bot_paused: data.botPaused } : {}),
-          ...(data.unread_count !== undefined ? { unread_count: data.unread_count } : {}),
-          ...(data.is_important !== undefined ? { is_important: data.is_important ? 1 : 0 } : {}),
-          ...(data.is_archived !== undefined ? { is_archived: data.is_archived ? 1 : 0 } : {}),
-        };
-      }));
-    });
-
-    // Structured label attached/detached for a single subscriber — patches
-    // the sidebar (if open) and every matching conversation-list row in
-    // place instead of refreshing the whole list.
-    // A follow-up was created / edited / snoozed / finished (by anyone): reload the open panel.
-    socket.on('follow_up_updated', (data) => {
-      if (data && String(data.contactId) === String(selectedContactIdRef.current)) {
-        setFollowUpRefreshKey((k) => k + 1);
-      }
-    });
-
-    socket.on('contact_labels_updated', (data) => {
-      if (String(data.contactId) === String(selectedContactIdRef.current)) {
-        setContactLabels(data.labels || []);
-      }
-      setConversations((prev) => prev.map((c) => (
-        String(c.contact_id) === String(data.contactId) ? { ...c, contactLabels: data.labels || [] } : c
-      )));
-    });
-
-    // Bulk label attach/detach or a label being deleted entirely — unlike
-    // new_message this is a rare, explicit bulk action (not a hot per-message
-    // path), and the payload doesn't carry a per-contact label list to patch
-    // with, so a full list refresh here is the right tradeoff (simple,
-    // correct, and infrequent enough that it doesn't matter for scale).
-    socket.on('contacts_bulk_labeled', (data) => {
-      const affectsOpenConv = Array.isArray(data.contactIds) &&
-        data.contactIds.map(String).includes(String(selectedContactIdRef.current));
-      if (affectsOpenConv && selectedIdRef.current) {
-        // Re-fetch this subscriber's full detail rather than guessing the new label set client-side
-        loadMessages(selectedIdRef.current);
-      }
-      loadConversationsRef.current();
-    });
-
-    // Custom field catalog changed (field added/renamed/removed) — refresh definitions
-    socket.on('custom_fields_updated', () => {
-      customFieldAPI.getAll().then((res) => setCustomFieldDefs(res.data?.fields || [])).catch(() => {});
-    });
-
-    // Canned response created/updated/deleted (by this agent or any teammate,
-    // any tab/PC) — refresh so it's live everywhere without a manual reload.
-    socket.on('canned_response_updated', () => {
-      cannedResponseAPI.getAll().then((res) => setCannedResponses(res.data?.cannedResponses || [])).catch(() => {});
-    });
-
-    // Clear Chat, run by anyone on this conversation — the backend already
-    // emitted this event, it just had no listener here until now.
-    socket.on('conversation_history_cleared', (data) => {
-      if (String(data.conversationId) === String(selectedIdRef.current)) {
-        setMessages([]);
-      }
-      loadConversationsRef.current();
-    });
-
-    // Block / unblock — patch the open subscriber panel and every matching
-    // conversation-list row so the "blocked" indicator updates for everyone
-    // without a reload.
-    socket.on('contact_updated', (data) => {
-      if (data.isBlocked === undefined) return;
-      if (String(data.contactId) === String(selectedContactIdRef.current)) {
-        setSelectedConv((prev) => (prev ? { ...prev, is_blocked: data.isBlocked ? 1 : 0 } : prev));
-      }
-      setConversations((prev) => prev.map((c) => (
-        String(c.contact_id) === String(data.contactId) ? { ...c, is_blocked: data.isBlocked ? 1 : 0 } : c
-      )));
-    });
-
-    // A subscriber was deleted (by anyone, any tab) — drop their conversations
-    // from the list and close the detail pane if it was open. selectedId has
-    // no setter of its own — it's derived from selectedConv, so clearing that
-    // is enough.
-    socket.on('contact_deleted', (data) => {
-      if (String(data.contactId) === String(selectedContactIdRef.current)) {
-        setSelectedConv(null);
-        setMessages([]);
-      }
-      setConversations((prev) => prev.filter((c) => String(c.contact_id) !== String(data.contactId)));
-    });
-
-    socket.on('contacts_bulk_deleted', (data) => {
-      const ids = (data.contactIds || []).map(String);
-      if (ids.includes(String(selectedContactIdRef.current))) {
-        setSelectedConv(null);
-        setMessages([]);
-      }
-      setConversations((prev) => prev.filter((c) => !ids.includes(String(c.contact_id))));
-    });
-
-    // A specific subscriber's custom field value changed (by anyone, any tab)
-    socket.on('contact_custom_field_updated', (data) => {
-      if (String(data.contactId) === String(selectedContactIdRef.current)) {
-        setCustomFieldValues((prev) => ({ ...prev, [data.fieldId]: data.value ?? '' }));
-      }
-    });
-
-    // A subscriber just finished a User Input Flow — pull their submissions again so
-    // the panel fills in live, the same way a new message does.
-    socket.on('user_input_flow_response_saved', (data) => {
-      if (String(data.contactId) === String(selectedContactIdRef.current)) {
-        contactAPI.getFormResponses(data.contactId)
-          .then((r) => setFormResponses(r.data?.responses || []))
-          .catch(() => {});
-      }
-    });
-
-    return () => socket.disconnect();
-    // loadMessages is a stable useCallback([]) reference and the list loader is
-    // read through loadConversationsRef — so filter changes no longer tear down
-    // and rebuild the socket (which dropped events during the reconnect).
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [user]);
+  useInboxLiveUpdates({
+    user, loadConversationsRef, loadMessages,
+    selectedIdRef, selectedContactIdRef, unreadWhileHiddenRef, hasNewerRef,
+    sortByRef, viewFilterRef, agentsListRef,
+    setSelectedConv, setMessages, setConversations, setNewWhileDetached,
+    setConvStatus, setBotPaused, setFollowUpRefreshKey, setContactLabels,
+    setCustomFieldDefs, setCannedResponses, refreshContactSequences,
+    setCustomFieldValues, setFormResponses,
+  });
 
   // Keyboard shortcuts: Ctrl/Cmd+K focuses search, "/" focuses the reply box
   // (only when not already typing somewhere), Escape closes the subscriber drawer.
@@ -1910,333 +1589,15 @@ export default function InboxPage() {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, []);
 
-  // Auto-scroll messages to bottom reliably
-  const scrollToBottom = useCallback((instant = false) => {
-    if (messagesContainerRef.current) {
-      messagesContainerRef.current.scrollTop = messagesContainerRef.current.scrollHeight;
-    }
-    if (messagesEndRef.current) {
-      messagesEndRef.current.scrollIntoView({ behavior: instant ? 'auto' : 'smooth', block: 'end' });
-    }
-  }, []);
-
-  // History paging (GET /conversations/:id/messages cursor pagination).
-  // A change to `messages` normally scrolls to the newest message (effect
-  // below). Paging and jumping set pendingScrollRef instead, which the layout
-  // effect applies before the browser paints — so loading older messages keeps
-  // the view exactly where it was (no jump), and a search jump lands centred on
-  // the result.
-  //   { type: 'prepend', prevHeight, prevTop } · { type: 'target', id } · { type: 'keep' }
-  const pendingScrollRef = useRef(null);
-  useLayoutEffect(() => {
-    const pending = pendingScrollRef.current;
-    const container = messagesContainerRef.current;
-    if (!pending || !container) return;
-    if (pending.type === 'prepend') {
-      container.scrollTop = container.scrollHeight - pending.prevHeight + pending.prevTop;
-    } else if (pending.type === 'target') {
-      container.querySelector(`[data-msg-id="${pending.id}"]`)?.scrollIntoView({ block: 'center' });
-    }
-  }, [messages]);
-
-  const loadOlderMessages = useCallback(async () => {
-    if (loadingOlderMessages || !hasMoreMessages || !selectedIdRef.current || messages.length === 0) return;
-    const container = messagesContainerRef.current;
-    const oldestId = messages[0]?.id;
-    if (!oldestId) return;
-    setLoadingOlderMessages(true);
-    const pagingConvId = selectedIdRef.current;
-    try {
-      const res = await conversationAPI.getMessages(pagingConvId, { before: oldestId, limit: 50 });
-      if (String(selectedIdRef.current) !== String(pagingConvId)) return; // switched chats while loading
-      const older = res.data?.messages || [];
-      if (older.length) {
-        // Measured right before the insert (not before the request), so
-        // scrolling during the request doesn't throw the position off.
-        pendingScrollRef.current = { type: 'prepend', prevHeight: container?.scrollHeight || 0, prevTop: container?.scrollTop || 0 };
-        setMessages((prev) => [...older, ...prev]);
-      }
-      setHasMoreMessages(Boolean(res.data?.hasMore));
-    } catch (err) {
-      console.error('Failed to load older messages', err);
-    } finally {
-      setLoadingOlderMessages(false);
-    }
-  }, [loadingOlderMessages, hasMoreMessages, messages]);
-
-  const loadNewerMessages = useCallback(async () => {
-    if (loadingNewerMessages || !hasNewerMessages || !selectedIdRef.current || messages.length === 0) return;
-    const newestId = messages[messages.length - 1]?.id;
-    if (!newestId) return;
-    setLoadingNewerMessages(true);
-    const pagingConvId = selectedIdRef.current;
-    try {
-      const res = await conversationAPI.getMessages(pagingConvId, { after: newestId, limit: 50 });
-      if (String(selectedIdRef.current) !== String(pagingConvId)) return;
-      const newer = res.data?.messages || [];
-      pendingScrollRef.current = { type: 'keep' };
-      setMessages((prev) => {
-        const seen = new Set(prev.map((m) => String(m.id)));
-        return [...prev, ...newer.filter((m) => !seen.has(String(m.id)))];
-      });
-      setHasNewerMessages(Boolean(res.data?.hasNewer));
-      if (!res.data?.hasNewer) setNewWhileDetached(0);
-    } catch (err) {
-      console.error('Failed to load newer messages', err);
-    } finally {
-      setLoadingNewerMessages(false);
-    }
-  }, [loadingNewerMessages, hasNewerMessages, messages]);
-
-  // Back to the live end of the conversation (after a search jump).
-  const jumpToLatest = useCallback(async () => {
-    if (!selectedIdRef.current) return;
-    setHighlightedMsg(null);
-    await loadMessages(selectedIdRef.current);
-  }, [loadMessages]);
-
-  // Open a search result: scroll to it if it's loaded, else load the messages
-  // around it (server-side), then highlight it for a few seconds.
-  const highlightTimerRef = useRef(null);
-  const jumpToMessage = useCallback(async (messageId, tokens = []) => {
-    const convId = selectedIdRef.current;
-    if (!convId || !messageId) return;
-    const flash = () => {
-      setHighlightedMsg({ id: String(messageId), tokens });
-      clearTimeout(highlightTimerRef.current);
-      highlightTimerRef.current = setTimeout(() => setHighlightedMsg(null), 4000);
-    };
-    if (messages.some((m) => String(m.id) === String(messageId))) {
-      messagesContainerRef.current?.querySelector(`[data-msg-id="${messageId}"]`)?.scrollIntoView({ block: 'center', behavior: 'smooth' });
-      flash();
-      return;
-    }
-    try {
-      const res = await conversationAPI.getMessages(convId, { around: messageId, limit: 50 });
-      if (String(selectedIdRef.current) !== String(convId)) return;
-      pendingScrollRef.current = { type: 'target', id: String(messageId) };
-      setMessages(res.data?.messages || []);
-      setHasMoreMessages(Boolean(res.data?.hasMore));
-      setHasNewerMessages(Boolean(res.data?.hasNewer));
-      hasNewerRef.current = Boolean(res.data?.hasNewer);
-      flash();
-    } catch (err) {
-      if (err?.response?.data?.code === 'MESSAGE_GONE') {
-        toast.info('This message is no longer available', {
-          description: historyInfo.retentionDays ? `Messages older than ${historyInfo.retentionDays} days are deleted automatically.` : undefined,
-        });
-      } else {
-        toast.error('Could not open that message. Please try again.');
-      }
-    }
-  }, [messages, historyInfo.retentionDays]);
-  useEffect(() => () => clearTimeout(highlightTimerRef.current), []);
-
-  const handleMessagesScroll = useCallback((e) => {
-    if (e.target.scrollTop < 80) loadOlderMessages();
-  }, [loadOlderMessages]);
-
-  useEffect(() => {
-    // Paging / jumping positioned the view itself (layout effect above).
-    if (pendingScrollRef.current) {
-      const pending = pendingScrollRef.current;
-      pendingScrollRef.current = null;
-      if (pending.type === 'target') {
-        // Images above the target may still be loading and push it down.
-        const t = setTimeout(() => {
-          messagesContainerRef.current?.querySelector(`[data-msg-id="${pending.id}"]`)?.scrollIntoView({ block: 'center' });
-        }, 250);
-        return () => clearTimeout(t);
-      }
-      return undefined;
-    }
-    if (hasNewerRef.current) return undefined; // viewing older history — never yank to the bottom
-    if (!msgLoading && messages.length > 0) {
-      // Immediate scroll
-      scrollToBottom(true);
-      // Secondary scrolls to handle async DOM layout & image dimension calculations
-      const t1 = setTimeout(() => scrollToBottom(true), 40);
-      const t2 = setTimeout(() => scrollToBottom(true), 150);
-      const t3 = setTimeout(() => scrollToBottom(true), 350);
-      return () => {
-        clearTimeout(t1);
-        clearTimeout(t2);
-        clearTimeout(t3);
-      };
-    }
-  }, [messages, msgLoading, selectedId, scrollToBottom]);
-
-  // Send Message with robust deduplication
-  const handleSendMessage = async (e) => {
-    e?.preventDefault();
-    if (!botPaused) {
-      setShowJoinModal(true);
-      return;
-    }
-    if (!messageText.trim() || !selectedId || sending) return;
-
-    // Channel window (see windowLocked): WhatsApp past 24h / Messenger past
-    // 7 days = templates only; Messenger / Instagram 24h–7d = Human Agent on first.
-    if (windowLocked) {
-      setSendError(waWindowExpired
-        ? 'Out of 24 hours window, you can only send a message template.'
-        : humanAgentWindow
-          ? 'Outside the 24-hour window — turn on Human Agent to reply.'
-          : selectedPlatformUpper === 'FACEBOOK'
-            ? 'Outside the messaging window — send a Utility template instead.'
-            : "Instagram's messaging window is closed — wait for this person to write again.");
-      setTimeout(() => setSendError(''), 9000);
-      return;
-    }
-
-    // Replying from an older-history window (search jump): go back to the
-    // latest messages first, so the reply lands after them.
-    if (hasNewerRef.current) await jumpToLatest();
-
-    const text = messageText.trim();
-    const sentConvId = selectedId; // the reply may finish after the agent has opened another chat
-    setMessageText('');
-    setShowCannedPicker(false);
-    setSending(true);
-
-    try {
-      const res = await conversationAPI.sendMessage(selectedId, {
-        content: text,
-        body: text,
-        type: 'text',
-        direction: 'OUTBOUND',
-        senderType: 'AGENT',
-        senderName: user?.name || user?.email?.split('@')[0] || 'Admin',
-        agentName: user?.name || user?.email?.split('@')[0] || 'Admin',
-        ...(humanAgentOn ? { humanAgent: true } : {}),
-      });
-      const newMsg = res.data.message || res.data;
-
-      // Add to messages only if not already present (and only if this chat is still open)
-      if (String(selectedIdRef.current) === String(sentConvId)) setMessages((prev) => {
-        const isDuplicate = prev.some((m) => {
-          if (m.id && newMsg.id && String(m.id) === String(newMsg.id)) return true;
-          if (m._id && newMsg._id && String(m._id) === String(newMsg._id)) return true;
-          return false;
-        });
-        if (isDuplicate) return prev;
-        return [...prev, newMsg];
-      });
-
-      setConversations((prev) => {
-        const idx = prev.findIndex((c) => String(c._id || c.id) === String(selectedId));
-        if (idx === -1) return prev;
-        const patched = {
-          ...prev[idx],
-          lastMessageBody: text,
-          lastMessageDirection: 'OUTBOUND',
-          lastMessageTime: new Date().toISOString(),
-          last_message_at: new Date().toISOString(),
-        };
-        const next = [...prev];
-        next.splice(idx, 1);
-        next.unshift(patched);
-        return next;
-      });
-      // No full list re-fetch here: the row is patched above, and the server
-      // broadcasts any status change over the socket.
-    } catch (err) {
-      console.error('Failed to send message', err);
-      const errMsg = err?.response?.data?.message || 'Failed to send message. Check your WhatsApp connection settings.';
-      setSendError(errMsg);
-      // The server still records failed sends as a message (red tick) so the conversation
-      // shows what was attempted instead of it just vanishing — add it if present.
-      const failedMsg = err?.response?.data?.chatMessage;
-      if (failedMsg) {
-        if (String(selectedIdRef.current) === String(sentConvId)) {
-          setMessages((prev) => (prev.some((m) => String(m.id) === String(failedMsg.id)) ? prev : [...prev, failedMsg]));
-        }
-      } else if (String(selectedIdRef.current) === String(sentConvId)) {
-        // No persisted record came back — restore the typed text so nothing is lost
-        setMessageText(text);
-      }
-      // Auto-clear error after 8 seconds
-      setTimeout(() => setSendError(''), 8000);
-    } finally {
-      setSending(false);
-    }
-  };
-
-  // Handle File / Media Upload
-  const handleFileUpload = async (e) => {
-    const file = e.target.files?.[0];
-    if (!file || !selectedId) return;
-    if (!botPaused) {
-      setShowJoinModal(true);
-      return;
-    }
-    if (hasNewerRef.current) await jumpToLatest();
-
-    // Channel window (see windowLocked): WhatsApp past 24h / Messenger past
-    // 7 days = templates only; Messenger / Instagram 24h–7d = Human Agent on first.
-    if (windowLocked) {
-      setSendError(waWindowExpired
-        ? 'Out of 24 hours window, you can only send a message template.'
-        : humanAgentWindow
-          ? 'Outside the 24-hour window — turn on Human Agent to reply.'
-          : selectedPlatformUpper === 'FACEBOOK'
-            ? 'Outside the messaging window — send a Utility template instead.'
-            : "Instagram's messaging window is closed — wait for this person to write again.");
-      setTimeout(() => setSendError(''), 9000);
-      return;
-    }
-
-    const uploadConvId = selectedId;
-    setUploading(true);
-    try {
-      const formData = new FormData();
-      formData.append('file', file);
-
-      const uploadRes = await uploadAPI.uploadFile(formData);
-      const { url, type, filename } = uploadRes.data;
-
-      const res = await conversationAPI.sendMessage(selectedId, {
-        type: type || 'IMAGE',
-        body: filename || file.name,
-        mediaUrl: url,
-        direction: 'OUTBOUND',
-        senderType: 'AGENT',
-        senderName: user?.name || user?.email?.split('@')[0] || 'Admin',
-        agentName: user?.name || user?.email?.split('@')[0] || 'Admin',
-        ...(humanAgentOn ? { humanAgent: true } : {}),
-      });
-
-      const newMsg = res.data.message || res.data;
-      if (String(selectedIdRef.current) === String(uploadConvId)) setMessages((prev) => {
-        const isDuplicate = prev.some((m) => {
-          if (m.id && newMsg.id && String(m.id) === String(newMsg.id)) return true;
-          if (m._id && newMsg._id && String(m._id) === String(newMsg._id)) return true;
-          return false;
-        });
-        if (isDuplicate) return prev;
-        return [...prev, newMsg];
-      });
-
-      loadConversations();
-    } catch (err) {
-      console.error('Failed to upload file', err);
-      // If the file reached our server and the platform send failed afterwards, the server
-      // still records it as a red-tick message so it's visible in the conversation.
-      const failedMsg = err?.response?.data?.chatMessage;
-      if (failedMsg) {
-        if (String(selectedIdRef.current) === String(uploadConvId)) {
-          setMessages((prev) => (prev.some((m) => String(m.id) === String(failedMsg.id)) ? prev : [...prev, failedMsg]));
-        }
-        setSendError(err?.response?.data?.message || 'Failed to deliver attachment.');
-        setTimeout(() => setSendError(''), 8000);
-      } else {
-        toast.error('Failed to upload attachment.');
-      }
-    } finally {
-      setUploading(false);
-      if (fileInputRef.current) fileInputRef.current.value = '';
-    }
-  };
+  const {
+    messageText, setMessageText, sending, uploading, sendError, setSendError,
+    fileInputRef, handleSendMessage, handleFileUpload,
+  } = useInboxComposer({
+    selectedId, selectedIdRef, user, botPaused, setShowJoinModal,
+    windowLocked, waWindowExpired, humanAgentWindow, selectedPlatformUpper, humanAgentOn,
+    hasNewerRef, jumpToLatest, setShowCannedPicker, setMessages, setConversations,
+    loadConversations, messageInputRef,
+  });
 
   // Toggle Bot/AI Pause — conversation-scoped (not the contact-level route)
   // so the pause metadata (who/when/why/auto-resume) this feature added
@@ -2327,7 +1688,7 @@ export default function InboxPage() {
     setShowSubscriberMenu(false);
     setSubscriberActionBusy(true);
     try {
-      const res = await conversationAPI.leave(selectedId);
+      await conversationAPI.leave(selectedId);
       setBotPaused(false);
       setSelectedConv((prev) => (prev ? {
         ...prev,
@@ -2405,6 +1766,39 @@ export default function InboxPage() {
     }
   };
 
+  const handleToggleSpam = async () => {
+    if (!selectedContactId || subscriberActionBusy) return;
+    setShowSubscriberMenu(false);
+    const isSpam = Boolean(selectedConv?.contactIsSpam);
+    try {
+      if (isSpam) {
+        await contactAPI.unmarkSpam(selectedContactId);
+        toast.success('Removed from spam. Bot replies resumed.');
+        setSelectedConv((prev) => (prev ? { ...prev, contactIsSpam: false, contactSpamReason: null } : prev));
+      } else {
+        const reason = await alert.prompt({
+          title: 'Mark as Spam?',
+          text: 'The bot will not reply to this subscriber at all. Any active sequences will be removed.',
+          label: 'Reason (optional)',
+          confirm: 'Mark as Spam',
+          confirmTone: 'danger',
+          tone: 'danger',
+        });
+        if (reason === null) return;
+        setSubscriberActionBusy(true);
+        await contactAPI.markSpam(selectedContactId, reason);
+        toast.success('Subscriber marked as spam. Bot will not reply.');
+        setSelectedConv((prev) => (prev ? { ...prev, contactIsSpam: true, contactSpamReason: reason || null } : prev));
+      }
+      loadConversations();
+    } catch (err) {
+      console.error('Failed to update spam status', err);
+      toast.error(err?.response?.data?.message || 'Failed to update spam status');
+    } finally {
+      setSubscriberActionBusy(false);
+    }
+  };
+
   const handleClearHistory = async () => {
     if (!selectedId || subscriberActionBusy) return;
     setShowSubscriberMenu(false);
@@ -2470,7 +1864,7 @@ export default function InboxPage() {
   const handleMenuMarkImportant = async (conv) => {
     setConvMenuTarget(null);
     const convId = conv._id || conv.id;
-    const nextVal = !Boolean(conv.is_important);
+    const nextVal = !conv.is_important;
     try {
       await conversationAPI.markImportant(convId, nextVal);
       setConversations((prev) => prev.map((c) => (
@@ -2487,7 +1881,7 @@ export default function InboxPage() {
   const handleMenuMarkArchived = async (conv) => {
     setConvMenuTarget(null);
     const convId = conv._id || conv.id;
-    const nextVal = !Boolean(conv.is_archived);
+    const nextVal = !conv.is_archived;
     try {
       await conversationAPI.markArchived(convId, nextVal);
       setConversations((prev) => prev.map((c) => (
@@ -2551,6 +1945,50 @@ export default function InboxPage() {
     } catch (err) {
       console.error('Failed to update block status', err);
       toast.error(err?.response?.data?.message || 'Failed to update block status');
+    }
+  };
+
+  const handleMenuSpamUser = async (conv) => {
+    setConvMenuTarget(null);
+    const contactId = conv.contact_id || conv.contactId;
+    if (!contactId) return;
+    const isSpam = Boolean(conv.contactIsSpam);
+    try {
+      if (isSpam) {
+        await contactAPI.unmarkSpam(contactId);
+        toast.success('Removed from spam. Bot replies resumed.');
+        setConversations((prev) => prev.map((c) => (
+          String(c.contact_id || c.contactId) === String(contactId)
+            ? { ...c, contactIsSpam: false, contactSpamReason: null }
+            : c
+        )));
+        if (String(selectedConv?.contact_id || selectedConv?.contactId) === String(contactId)) {
+          setSelectedConv((prev) => (prev ? { ...prev, contactIsSpam: false, contactSpamReason: null } : prev));
+        }
+      } else {
+        const reason = await alert.prompt({
+          title: 'Mark as Spam?',
+          text: 'The bot will not reply to this subscriber at all. Any active sequences will be removed.',
+          label: 'Reason (optional)',
+          confirm: 'Mark as Spam',
+          confirmTone: 'danger',
+          tone: 'danger',
+        });
+        if (reason === null) return;
+        await contactAPI.markSpam(contactId, reason);
+        toast.success('Subscriber marked as spam. Bot will not reply.');
+        setConversations((prev) => prev.map((c) => (
+          String(c.contact_id || c.contactId) === String(contactId)
+            ? { ...c, contactIsSpam: true, contactSpamReason: reason || null }
+            : c
+        )));
+        if (String(selectedConv?.contact_id || selectedConv?.contactId) === String(contactId)) {
+          setSelectedConv((prev) => (prev ? { ...prev, contactIsSpam: true, contactSpamReason: reason || null } : prev));
+        }
+      }
+    } catch (err) {
+      console.error('Failed to update spam status', err);
+      toast.error(err?.response?.data?.message || 'Failed to update spam status');
     }
   };
 
@@ -2737,12 +2175,6 @@ export default function InboxPage() {
   // ─── Sequences (drip campaigns) — reuses the existing sequences backend
   // (enrollContactsInSequence/unsubscribeContactFromSequence in
   // routes/sequences.js) rather than a new enrollment system. ─────────────
-  const refreshContactSequences = () => {
-    const contactId = selectedConv?.contact_id || selectedConv?.contactId;
-    if (!contactId) return;
-    contactAPI.getSequences(contactId).then((r) => setContactSequences(r.data?.sequences || [])).catch(() => {});
-  };
-
   const handleStartSequence = async () => {
     const contactId = selectedConv?.contact_id || selectedConv?.contactId;
     if (!contactId || !selectedSequenceId || sequenceBusy) return;
@@ -2923,18 +2355,20 @@ export default function InboxPage() {
       matchesView = Boolean(c.is_archived);
     } else if (viewFilter === 'blocked') {
       matchesView = Boolean(c.contactIsBlocked);
+    } else if (viewFilter === 'spam') {
+      matchesView = Boolean(c.contactIsSpam);
     } else if (viewFilter === 'resolved') {
       matchesView = ['RESOLVED', 'CLOSED'].includes((c.status || '').toUpperCase());
     } else if (viewFilter === 'noreply') {
       matchesView = !c.lastInboundAt && !c.last_inbound_at && !c.is_archived;
     } else {
       // By default ('all', etc.), hide archived conversations from active inbox
-      matchesView = !Boolean(c.is_archived);
+      matchesView = !c.is_archived;
     }
 
     // Match Status
     let matchesStatus = true;
-    if (statusFilter && statusFilter !== 'All' && !['unread', 'important', 'archived', 'blocked', 'resolved', 'noreply'].includes(viewFilter)) {
+    if (statusFilter && statusFilter !== 'All' && !['unread', 'important', 'archived', 'blocked', 'spam', 'resolved', 'noreply'].includes(viewFilter)) {
       const convStatus = (c.status || 'OPEN').toUpperCase();
       if (statusFilter.toUpperCase() === 'OPEN') {
         matchesStatus = ['OPEN', 'ASSIGNED'].includes(convStatus);
@@ -2994,6 +2428,7 @@ export default function InboxPage() {
             { key: 'noreply', label: 'No reply yet — messaged (e.g. by a broadcast) but never wrote back', icon: <Megaphone size={16} />, active: viewFilter === 'noreply', onClick: () => { setViewFilter('noreply'); setStatusFilter('All'); setAgentFilter(''); } },
             { key: 'archived', label: 'Archived', icon: <Archive size={16} />, active: viewFilter === 'archived', onClick: () => { setViewFilter('archived'); setStatusFilter('All'); setAgentFilter(''); } },
             { key: 'blocked', label: 'Blocked', icon: <Ban size={16} />, active: viewFilter === 'blocked', onClick: () => { setViewFilter('blocked'); setStatusFilter('All'); setAgentFilter(''); } },
+            { key: 'spam', label: 'Spam', icon: <ShieldAlert size={16} />, active: viewFilter === 'spam', onClick: () => { setViewFilter('spam'); setStatusFilter('All'); setAgentFilter(''); } },
           ].map(({ key, label, icon, active, disabled, onClick }) => (
             <button
               key={key}
@@ -3089,6 +2524,8 @@ export default function InboxPage() {
                   <><Archive size={16} color="#64748b" /> Archived Chats</>
                 ) : viewFilter === 'blocked' ? (
                   <><Ban size={16} color="#ef4444" /> Blocked Subscribers</>
+                ) : viewFilter === 'spam' ? (
+                  <><ShieldAlert size={16} color="#e11d48" /> Spam Subscribers</>
                 ) : viewFilter === 'noreply' ? (
                   <><Megaphone size={16} color="var(--primary)" /> No Reply Yet</>
                 ) : agentFilter === myProfileId ? (
@@ -3470,6 +2907,27 @@ export default function InboxPage() {
                           )}
                         </div>
                         <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
+                          {Boolean(conv.contactIsSpam) && (
+                            <span
+                              style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: 2,
+                                fontSize: '0.6rem',
+                                fontWeight: 700,
+                                padding: '0 4px',
+                                borderRadius: 4,
+                                background: '#ffe4e6',
+                                color: '#e11d48',
+                              }}
+                              title="Marked as spam — bot will not reply"
+                            >
+                              <ShieldAlert size={8} /> SPAM
+                            </span>
+                          )}
+                          {Boolean(conv.contactIsBlocked) && (
+                            <Ban size={10} color="#dc2626" title="Blocked" />
+                          )}
                           {Boolean(conv.is_important) && (
                             <Star size={10} color="#f59e0b" fill="#f59e0b" title="Important" />
                           )}
@@ -3579,6 +3037,25 @@ export default function InboxPage() {
                       >
                         {selectedConv.contactName || selectedConv.contact_name || selectedConv.external_id || 'Subscriber'}
                       </span>
+                      {Boolean(selectedConv?.contactIsSpam) && (
+                        <span
+                          title={selectedConv?.contactSpamReason || 'Marked as Spam — bot will not reply'}
+                          style={{
+                            fontSize: '0.68rem',
+                            fontWeight: 700,
+                            padding: '1px 6px',
+                            borderRadius: 6,
+                            background: '#ffe4e6',
+                            color: '#e11d48',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: 3,
+                            flexShrink: 0,
+                          }}
+                        >
+                          <ShieldAlert size={10} /> Spam
+                        </span>
+                      )}
                       {Boolean(selectedConv?.contactIsBlocked) && (
                         <span
                           title={selectedConv?.contactBlockedReason || 'Blocked'}
@@ -3846,10 +3323,9 @@ export default function InboxPage() {
 
                     let meta = msg.metadata;
                     if (typeof meta === 'string') {
-                      try { meta = JSON.parse(meta); } catch (_) { meta = null; }
+                      try { meta = JSON.parse(meta); } catch { meta = null; }
                     }
                     const buttons = meta?.buttons || msg.buttons || null;
-                    const hasAttachedButtons = isImage && buttons && buttons.length > 0;
 
                     // Determine sender attribution (Bot vs Admin / Team Member)
                     let isBot = false;
@@ -4918,6 +4394,25 @@ export default function InboxPage() {
                     )}
                   </span>
 
+                  {Boolean(selectedConv?.contactIsSpam) && (
+                    <span
+                      title={selectedConv?.contactSpamReason || 'Marked as Spam — bot will not reply'}
+                      style={{
+                        fontSize: '0.72rem',
+                        fontWeight: 700,
+                        padding: '3px 9px',
+                        borderRadius: 999,
+                        background: '#ffe4e6',
+                        color: '#e11d48',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 4,
+                      }}
+                    >
+                      <ShieldAlert size={11} /> Spam
+                    </span>
+                  )}
+
                   {Boolean(selectedConv?.contactIsBlocked) && (
                     <span
                       title={selectedConv?.contactBlockedReason || 'Blocked'}
@@ -5006,6 +4501,13 @@ export default function InboxPage() {
                         style={subscriberMenuItemStyle}
                       >
                         <Ban size={14} color="#dc2626" /> {selectedConv?.contactIsBlocked ? 'Unblock Subscriber' : 'Block Subscriber'}
+                      </button>
+                      <button
+                        onClick={handleToggleSpam}
+                        disabled={subscriberActionBusy}
+                        style={subscriberMenuItemStyle}
+                      >
+                        <ShieldAlert size={14} color="#e11d48" /> {selectedConv?.contactIsSpam ? 'Remove from Spam' : 'Mark as Spam'}
                       </button>
                       <div style={{ height: 1, background: '#f1f5f9', margin: '4px 0' }} />
                       <button
@@ -5908,6 +5410,31 @@ export default function InboxPage() {
           >
             <Ban size={13} color="#64748b" />
             <span>{convMenuTarget.conv.contactIsBlocked ? 'Unblock User' : 'Block User'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => handleMenuSpamUser(convMenuTarget.conv)}
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 8,
+              padding: '6px 10px',
+              borderRadius: 6,
+              border: 'none',
+              background: 'transparent',
+              width: '100%',
+              textAlign: 'left',
+              cursor: 'pointer',
+              fontSize: '0.78rem',
+              fontWeight: 500,
+              color: convMenuTarget.conv.contactIsSpam ? '#e11d48' : '#334155',
+            }}
+            onMouseEnter={(e) => (e.currentTarget.style.background = '#f8fafc')}
+            onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
+          >
+            <ShieldAlert size={13} color={convMenuTarget.conv.contactIsSpam ? '#e11d48' : '#64748b'} />
+            <span>{convMenuTarget.conv.contactIsSpam ? 'Remove from Spam' : 'Mark as Spam'}</span>
           </button>
 
           <div style={{ height: 1, background: '#f1f5f9', margin: '3px 0' }} />

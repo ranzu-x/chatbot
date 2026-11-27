@@ -112,7 +112,7 @@ export default function ChatWidgetStartNodeProperties({
   form,
   onChange,
   platform = 'WHATSAPP',
-  flowName,
+  _flowName,
   onFlowNameChange,
   widgetKey,
   onAddReplyNode,

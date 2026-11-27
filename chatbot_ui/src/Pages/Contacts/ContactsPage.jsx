@@ -165,7 +165,7 @@ export default function ContactsPage() {
       search, platform: platformFilter, labelId: labelFilter, listId: listFilter,
       integrationId: accountFilter, page: pagination.page, limit: pagination.limit,
     };
-    if (statusFilter === 'SUBSCRIBED' || statusFilter === 'UNSUBSCRIBED') params.status = statusFilter;
+    if (statusFilter === 'SUBSCRIBED' || statusFilter === 'UNSUBSCRIBED' || statusFilter === 'SPAM') params.status = statusFilter;
     if (statusFilter === 'RETAINED' || statusFilter === 'NOT_RETAINED') params.retained = statusFilter;
     if (sequenceFilter) params.sequenceId = sequenceFilter; // filtered server-side (routes/contacts.js)
 
@@ -607,6 +607,11 @@ export default function ContactsPage() {
                                 {c.retained && (
                                   <span style={{ fontSize: '0.64rem', fontWeight: 700, padding: '1px 6px', borderRadius: 8, border: '1px solid var(--border)', color: 'var(--text-muted)' }}>
                                     Retained
+                                  </span>
+                                )}
+                                {Boolean(c.is_spam) && (
+                                  <span style={{ fontSize: '0.64rem', fontWeight: 700, padding: '1px 6px', borderRadius: 8, background: '#ffe4e6', color: '#e11d48', border: '1px solid #fecdd3' }} title={c.spam_reason || 'Marked as spam'}>
+                                    Spam
                                   </span>
                                 )}
                               </div>

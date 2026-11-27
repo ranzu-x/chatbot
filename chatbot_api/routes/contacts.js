@@ -48,8 +48,12 @@ router.get("/contacts/stats", async (req, res) => {
        WHERE s.agency_id = ? AND ss.status = 'ACTIVE'${platform ? " AND c.platform = ?" : ""}`,
       [agencyId, ...platformParams]
     );
+    const [[{ spam }]] = await pool.query(
+      `SELECT COUNT(*) as spam FROM contacts WHERE agency_id = ?${platformClause} AND is_spam = 1`,
+      [agencyId, ...platformParams]
+    );
 
-    return res.json({ success: true, stats: { total, retained, unsubscribed, inSequence } });
+    return res.json({ success: true, stats: { total, retained, unsubscribed, inSequence, spam } });
   } catch (err) {
     console.error("Contact stats error:", err);
     return res.status(500).json({ success: false, message: "Server error" });
@@ -98,6 +102,10 @@ router.get("/contacts", async (req, res) => {
     if (status === "SUBSCRIBED" || status === "UNSUBSCRIBED") {
       where += " AND c.subscription_status = ?";
       params.push(status);
+    } else if (status === "SPAM") {
+      where += " AND c.is_spam = 1";
+    } else if (status === "BLOCKED") {
+      where += " AND c.is_blocked = 1";
     }
     // Sequence assigned: "any" = in at least one of this workspace's
     // sequences, "none" = in none, a number = in that sequence. "Assigned" =
@@ -419,6 +427,25 @@ router.get("/contacts/:id/sequences", async (req, res) => {
   }
 });
 
+// ─── REMOVE SEQUENCE FROM CONTACT ─────────────────────────────────────────────
+router.delete("/contacts/:id/sequences/:sequenceId", async (req, res) => {
+  try {
+    const agencyId = req.user.agencyId;
+    const { id: contactId, sequenceId } = req.params;
+    const [result] = await pool.query(
+      `DELETE ss FROM sequence_subscribers ss
+       JOIN sequences s ON s.id = ss.sequence_id
+       WHERE ss.contact_id = ? AND ss.sequence_id = ? AND s.agency_id = ?`,
+      [contactId, sequenceId, agencyId]
+    );
+    emitToAgency(agencyId, "contact_sequences_updated", { contactId: Number(contactId) });
+    return res.json({ success: true, message: "Sequence removed for subscriber", removed: result.affectedRows });
+  } catch (err) {
+    console.error("Remove contact sequence error:", err);
+    return res.status(500).json({ success: false, message: "Server error" });
+  }
+});
+
 // ─── CREATE CONTACT ───────────────────────────────────────────────────────────
 router.post("/contacts", async (req, res) => {
   try {
@@ -573,6 +600,54 @@ router.patch("/contacts/:id/unblock", async (req, res) => {
     return res.json({ success: true, isBlocked: false, whatsappNote });
   } catch (err) {
     console.error("Unblock contact error:", err);
+    return res.status(500).json({ success: false, message: "Server error" });
+  }
+});
+
+// ─── MARK / UNMARK SUBSCRIBER AS SPAM ─────────────────────────────────────────
+// When a subscriber is marked as spam, their incoming messages are still saved
+// to the conversation for agents to view, but ALL bot automations (flows, bot
+// rules, AI reply, appointments, sequences) are silenced — the bot should not
+// reply to the subscriber at all.
+router.patch("/contacts/:id/spam", async (req, res) => {
+  try {
+    const agencyId = req.user.agencyId;
+    const { reason } = req.body || {};
+    const [result] = await pool.query(
+      "UPDATE contacts SET is_spam = 1, spam_at = NOW(), spam_reason = ?, spam_by = ? WHERE id = ? AND agency_id = ?",
+      [reason?.trim() || null, req.user.id, req.params.id, agencyId]
+    );
+    if (!result.affectedRows) return res.status(404).json({ success: false, message: "Contact not found" });
+
+    // Also stop any active sequence enrollments for this contact so spammers don't get sequence messages
+    await pool.query(
+      `UPDATE sequence_subscribers ss JOIN sequences s ON s.id = ss.sequence_id
+       SET ss.status = 'STOPPED'
+       WHERE ss.contact_id = ? AND s.agency_id = ? AND ss.status IN ('ACTIVE','PAUSED')`,
+      [req.params.id, agencyId]
+    );
+
+    emitToAgency(agencyId, "contact_updated", { contactId: Number(req.params.id), isSpam: true, spamReason: reason?.trim() || null });
+    emitToAgency(agencyId, "contact_sequences_updated", { contactId: Number(req.params.id) });
+    return res.json({ success: true, isSpam: true });
+  } catch (err) {
+    console.error("Mark spam contact error:", err);
+    return res.status(500).json({ success: false, message: "Server error" });
+  }
+});
+
+router.patch("/contacts/:id/unspam", async (req, res) => {
+  try {
+    const agencyId = req.user.agencyId;
+    const [result] = await pool.query(
+      "UPDATE contacts SET is_spam = 0, spam_at = NULL, spam_reason = NULL, spam_by = NULL WHERE id = ? AND agency_id = ?",
+      [req.params.id, agencyId]
+    );
+    if (!result.affectedRows) return res.status(404).json({ success: false, message: "Contact not found" });
+    emitToAgency(agencyId, "contact_updated", { contactId: Number(req.params.id), isSpam: false });
+    return res.json({ success: true, isSpam: false });
+  } catch (err) {
+    console.error("Unspam contact error:", err);
     return res.status(500).json({ success: false, message: "Server error" });
   }
 });

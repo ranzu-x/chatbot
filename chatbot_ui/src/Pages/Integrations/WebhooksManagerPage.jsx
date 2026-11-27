@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import useUrlState from '../../hooks/useUrlState';
 import AppLayout from '../../Layout/AppLayout';
 import { flowAPI } from '../../services/api';
@@ -45,33 +45,16 @@ export default function WebhooksManagerPage() {
   const [queueStats, setQueueStats] = useState({ queueLength: 0, activeWorkers: 0, totalReceived: 0, totalProcessed: 0, throughputPerSec: 0 });
   const [enqueuingBatch, setEnqueuingBatch] = useState(false);
 
-  useEffect(() => {
-    loadData();
-    const interval = setInterval(loadQueueStats, 3000);
-    return () => clearInterval(interval);
-  }, []);
-
-  const loadQueueStats = async () => {
+  const loadQueueStats = useCallback(async () => {
     try {
       const res = await api.get('/queue/stats');
       if (res.data?.stats) setQueueStats(res.data.stats);
-    } catch {}
-  };
-
-  const handleEnqueueBatch = async () => {
-    setEnqueuingBatch(true);
-    try {
-      await api.post('/queue/enqueue-test', { count: 25 });
-      showToast('Enqueued 25 high-throughput webhook events!');
-      loadQueueStats();
     } catch {
-      showToast('Failed to enqueue batch', 'error');
-    } finally {
-      setEnqueuingBatch(false);
+      // Polling error ignored
     }
-  };
+  }, []);
 
-  const loadData = async () => {
+  const loadData = useCallback(async () => {
     setLoading(true);
     try {
       const [flowsRes, logsRes, qRes, urlsRes] = await Promise.all([
@@ -85,14 +68,31 @@ export default function WebhooksManagerPage() {
       setFlows(flowList);
       setLogs(logsRes.data?.logs || []);
       if (qRes.data?.stats) setQueueStats(qRes.data.stats);
-      if (flowList.length > 0 && !selectedFlowForTest) {
-        setSelectedFlowForTest(flowList[0]);
-      }
+      setSelectedFlowForTest((prev) => prev || (flowList.length > 0 ? flowList[0] : null));
     } catch (err) {
       console.error(err);
       showToast('Failed to load webhook data', 'error');
     } finally {
       setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadData();
+    const interval = setInterval(loadQueueStats, 3000);
+    return () => clearInterval(interval);
+  }, [loadData, loadQueueStats]);
+
+  const handleEnqueueBatch = async () => {
+    setEnqueuingBatch(true);
+    try {
+      await api.post('/queue/enqueue-test', { count: 25 });
+      showToast('Enqueued 25 high-throughput webhook events!');
+      loadQueueStats();
+    } catch {
+      showToast('Failed to enqueue batch', 'error');
+    } finally {
+      setEnqueuingBatch(false);
     }
   };
 

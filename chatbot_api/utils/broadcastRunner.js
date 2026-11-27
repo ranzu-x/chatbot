@@ -1,3 +1,5 @@
+import { deliverOnce } from "./outboundDelivery.js";
+import { withJobLock } from "./jobLock.js";
 /**
  * The Broadcasting module's send engine.
  *
@@ -212,8 +214,8 @@ export async function computeAudience(agencyId, platform, targeting = {}) {
   const params = [agencyId, platform];
   // subscription_status — a subscriber who opted out (Subscribers page) is
   // never a valid broadcast recipient regardless of label/contact targeting;
-  // nor is a blocked one.
-  let sql = `SELECT DISTINCT c.id, c.external_id, c.name, c.phone, c.email, c.platform FROM contacts c WHERE c.agency_id = ? AND c.platform = ? AND c.subscription_status = 'SUBSCRIBED' AND COALESCE(c.is_blocked, 0) = 0`;
+  // nor is a blocked or spam one.
+  let sql = `SELECT DISTINCT c.id, c.external_id, c.name, c.phone, c.email, c.platform FROM contacts c WHERE c.agency_id = ? AND c.platform = ? AND c.subscription_status = 'SUBSCRIBED' AND COALESCE(c.is_blocked, 0) = 0 AND COALESCE(c.is_spam, 0) = 0`;
   // A campaign sends from one bot account, so only that bot's subscribers
   // (a conversation on it — the same "belongs to a bot" rule as imports and
   // the Subscribers page's Account filter) are eligible.
@@ -463,17 +465,23 @@ async function sendToContact(campaign, contact, flow, sendableNodes, integration
   await attachContactFields(campaign.agency_id, contact); // {{field.key}} (utils/contactFields.js)
   const conversation = await findOrCreateConversationForBroadcast(campaign.agency_id, contact.id, integration.id);
 
+  const deliver = (step, body, type, extraFields) => deliverOnce(
+    ["broadcast", campaign.id, contact.id, step].join(":"),
+    conversation.id,
+    (deliveryStep) => sendMsg(campaign.agency_id, conversation, body, type, integration, { ...extraFields, deliveryStep }),
+    { retryFailed: true }
+  );
+
   if (campaign.mode === "TEMPLATE" && templateNode?.type === MESSENGER_TEMPLATE_NODE_TYPE) {
     const send = buildMessengerUtilitySend(templateNode._template, templateNode.data?.params, (t) => replaceVariables(t, {}, contact), {
       routeFor: flow?.id ? (idx) => encodeButtonRoute(flow.id, templateNode.id, idx) : null,
     });
-    const message = await sendMsg(campaign.agency_id, conversation, send.bodyText, "TEXT", integration, {
+    const message = await deliver("template", send.bodyText, "TEXT", {
       ...send.extraFields,
       flowId: flow?.id || null,
       nodeId: templateNode.id,
       contactIdentifier: contact.external_id,
     });
-    if (!message.external_msg_id) throw new Error(message.sendError || "Messenger did not accept the Utility template");
     return message;
   }
 
@@ -481,13 +489,12 @@ async function sendToContact(campaign, contact, flow, sendableNodes, integration
     const send = buildTemplateSend(templateNode._template, templateNode.data?.params, (t) => replaceVariables(t, {}, contact), {
       routeFor: flow?.id ? (idx) => encodeButtonRoute(flow.id, templateNode.id, idx) : null,
     });
-    const message = await sendMsg(campaign.agency_id, conversation, send.bodyText, "TEXT", integration, {
+    const message = await deliver("template", send.bodyText, "TEXT", {
       ...send.extraFields,
       flowId: flow?.id || null,
       nodeId: templateNode.id,
       contactIdentifier: contact.external_id,
     });
-    if (!message.external_msg_id) throw new Error(message.sendError || "Template send did not return a message id — check the integration's credentials");
     return message;
   }
 
@@ -500,12 +507,11 @@ async function sendToContact(campaign, contact, flow, sendableNodes, integration
     if (!tpl) throw new Error(`Linked WhatsApp Template${variant ? ` (Variant ${variant})` : ""} is missing or not approved`);
 
     const send = buildTemplateSend(tpl, {}, (t) => replaceVariables(t, {}, contact));
-    const message = await sendMsg(campaign.agency_id, conversation, send.bodyText, "TEXT", integration, {
+    const message = await deliver("template", send.bodyText, "TEXT", {
       ...send.extraFields,
       flowId: null,
       contactIdentifier: contact.external_id,
     });
-    if (!message.external_msg_id) throw new Error(message.sendError || "Template send did not return a message id — check the integration's credentials");
     return message;
   }
 
@@ -515,38 +521,84 @@ async function sendToContact(campaign, contact, flow, sendableNodes, integration
 
   if (!sendableNodes.length) throw new Error("The linked flow has no sendable message at its start — open it in the Flow Builder and add at least one message node");
 
-  let lastMessage = null;
+  const messages = [];
+  const failures = [];
   for (const node of sendableNodes) {
     const args = nodeToSendArgs(node, flow, contact);
     if (!args) continue;
-    lastMessage = await sendMsg(campaign.agency_id, conversation, args.bodyText, args.type, integration, {
-      ...args.extraFields,
-      flowId: flow.id,
-      nodeId: node.id,
-      contactIdentifier: contact.external_id,
-    });
+    try {
+      messages.push(await deliver(node.id, args.bodyText, args.type, {
+        ...args.extraFields,
+        flowId: flow.id,
+        nodeId: node.id,
+        contactIdentifier: contact.external_id,
+      }));
+    } catch (err) {
+      if (!["DELIVERY_REJECTED", "DELIVERY_UNCERTAIN"].includes(err.code)) throw err;
+      failures.push(err.message);
+    }
   }
-  if (!lastMessage) throw new Error("The linked flow has no sendable message at its start — open it in the Flow Builder and add at least one message node");
-  if (!lastMessage.external_msg_id) throw new Error("Send did not return a message id — check the integration's credentials");
-  return lastMessage;
+  if (failures.length) throw new Error(failures.join("; ").slice(0, 500));
+  if (!messages.length) throw new Error("The linked flow has no sendable message at its start");
+  return messages.find((message) => message.metadata?.heldByMeta) || messages.at(-1);
 }
 
-export async function executeBroadcast(campaignId) {
-  const [[campaign]] = await pool.query("SELECT * FROM broadcast_campaigns WHERE id = ?", [campaignId]);
+export function executeBroadcast(campaignId, options) {
+  return withJobLock("broadcast:" + campaignId, () => runBroadcast(campaignId, options));
+}
+
+export const LEGACY_INTERRUPTION = "Delivery was interrupted before per-message tracking was available. Review prior sends before starting a new campaign.";
+
+async function claimBroadcast(campaignId, scheduledOnly) {
+  const conn = await pool.getConnection();
+  try {
+    await conn.beginTransaction();
+    const [[campaign]] = await conn.query(
+      `SELECT * FROM broadcast_campaigns WHERE id = ? AND (
+        status = 'PROCESSING' OR
+        (? = 1 AND status = 'SCHEDULED' AND scheduled_at <= NOW()) OR
+        (? = 0 AND status IN ('DRAFT', 'SCHEDULED', 'FAILED'))
+      ) FOR UPDATE`,
+      [campaignId, scheduledOnly, scheduledOnly]
+    );
+    if (campaign?.status === "PROCESSING") {
+      const [[run]] = await conn.query("SELECT campaign_id FROM broadcast_delivery_runs WHERE campaign_id = ?", [campaignId]);
+      if (!run) {
+        // Older runners never recorded progress within each recipient's messages.
+        await conn.query("UPDATE broadcast_campaigns SET status = 'FAILED', error_message = ? WHERE id = ?", [LEGACY_INTERRUPTION, campaignId]);
+        await conn.commit();
+        return null;
+      }
+    } else if (campaign && campaign.error_message !== LEGACY_INTERRUPTION) {
+      // Keep a manual retry durable as well, so a restart picks up these recipients.
+      if (campaign.status === "FAILED") {
+        await conn.query(
+          "UPDATE broadcast_logs SET status = 'PENDING', error_message = NULL WHERE campaign_id = ? AND status = 'FAILED'",
+          [campaignId]
+        );
+      }
+      await conn.query(
+        "INSERT INTO broadcast_delivery_runs (campaign_id) VALUES (?) ON DUPLICATE KEY UPDATE campaign_id = campaign_id",
+        [campaignId]
+      );
+      await conn.query("UPDATE broadcast_campaigns SET status = 'PROCESSING', error_message = NULL WHERE id = ?", [campaignId]);
+    }
+    await conn.commit();
+    return campaign?.error_message === LEGACY_INTERRUPTION ? null : campaign;
+  } catch (err) {
+    await conn.rollback();
+    throw err;
+  } finally {
+    conn.release();
+  }
+}
+
+async function runBroadcast(campaignId, { scheduledOnly = false } = {}) {
+  const campaign = await claimBroadcast(campaignId, scheduledOnly);
   if (!campaign) return;
 
-  // Atomic claim: only one caller (the scheduler on any instance, or a
-  // "Send now" click) may move the campaign into PROCESSING — a second one
-  // arriving at the same moment gets 0 rows and stops, instead of sending
-  // every message twice.
-  const [claim] = await pool.query(
-    "UPDATE broadcast_campaigns SET status = 'PROCESSING' WHERE id = ? AND status IN ('DRAFT', 'SCHEDULED', 'FAILED')",
-    [campaignId]
-  );
-  if (claim.affectedRows !== 1) return;
-  await emitBroadcastUpdate(campaignId); // Sending — live on the Broadcasting page
-
   try {
+    await emitBroadcastUpdate(campaignId);
     // The campaign's OWN chosen account (set at creation/configure time via
     // routes/broadcasts.js) — never "whichever active integration for this
     // platform happens to come back first". That used to be a real bug: an
@@ -574,9 +626,23 @@ export async function executeBroadcast(campaignId) {
 
     // (Re)create PENDING logs for this run — a re-run (e.g. after a fix) only
     // touches contacts that don't already have a terminal log for this campaign.
-    const [existingLogs] = await pool.query("SELECT contact_id, status FROM broadcast_logs WHERE campaign_id = ?", [campaignId]);
-    const alreadyDone = new Set(existingLogs.filter((l) => l.status !== "PENDING").map((l) => l.contact_id));
-    let pendingTargets = audience.filter((c) => !alreadyDone.has(c.id));
+    const [existingLogs] = await pool.query("SELECT contact_id, status, variant FROM broadcast_logs WHERE campaign_id = ?", [campaignId]);
+    const recipientLogs = new Map(existingLogs.map((log) => [String(log.contact_id), log]));
+    const eligible = new Set(audience.map((contact) => String(contact.id)));
+    const removed = existingLogs
+      .filter((log) => log.status === "PENDING" && !eligible.has(String(log.contact_id)))
+      .map((log) => log.contact_id);
+    if (removed.length) {
+      await pool.query(
+        "UPDATE broadcast_logs SET status = 'FAILED', error_message = ? WHERE campaign_id = ? AND contact_id IN (?) AND status = 'PENDING'",
+        ["Recipient is no longer eligible for this campaign.", campaignId, removed]
+      );
+    }
+    let pendingTargets = audience.filter((contact) => {
+      if (!existingLogs.length) return true;
+      const log = recipientLogs.get(String(contact.id));
+      return log?.status === "PENDING";
+    });
 
     // "Best time": each subscriber gets it at the hour they usually write to us
     // (over up to 24 hours); anyone without history goes in the first run.
@@ -603,7 +669,7 @@ export async function executeBroadcast(campaignId) {
       }
     }
 
-    await pool.query("UPDATE broadcast_campaigns SET total_targeted = ? WHERE id = ?", [audience.length, campaignId]);
+    await pool.query("UPDATE broadcast_campaigns SET total_targeted = ? WHERE id = ?", [existingLogs.length || audience.length, campaignId]);
 
     // This run's tallies are only for the log line — the campaign's counters
     // are recounted from broadcast_logs (recountBroadcastStats).
@@ -612,14 +678,14 @@ export async function executeBroadcast(campaignId) {
 
     for (const contact of pendingTargets) {
       try {
-        const variant = assignVariant(campaign, contact.id);
+        const variant = recipientLogs.get(String(contact.id))?.variant ?? assignVariant(campaign, contact.id);
         const c = variant === "B" && contentB ? contentB : content;
         const message = await sendToContact(campaign, contact, c.flow, c.sendableNodes, integration, variant, c.templateNode);
         // WhatsApp pacing: Meta may hold a template message for a quality check
         // (message_status held_for_quality_assessment) — sent later or dropped (132015).
         const held = Boolean(message.metadata?.heldByMeta);
         await pool.query(
-          "UPDATE broadcast_logs SET status = ?, external_msg_id = ?, sent_at = NOW() WHERE campaign_id = ? AND contact_id = ?",
+          "UPDATE broadcast_logs SET status = ?, external_msg_id = ?, sent_at = NOW(), error_message = NULL WHERE campaign_id = ? AND contact_id = ?",
           [held ? "HELD" : "SENT", message.external_msg_id, campaignId, contact.id]
         );
         sentCount++;
@@ -636,7 +702,7 @@ export async function executeBroadcast(campaignId) {
         console.error(`[Broadcast #${campaignId}] send to contact ${contact.id} failed:`, sendErr.message);
         await pool.query(
           "UPDATE broadcast_logs SET status = 'FAILED', error_message = ? WHERE campaign_id = ? AND contact_id = ?",
-          [sendErr.message, campaignId, contact.id]
+          [String(sendErr.message).slice(0, 500), campaignId, contact.id]
         );
         failedCount++;
         // Meta paused (132015) or disabled (132016) the template: every other send
@@ -669,12 +735,18 @@ export async function executeBroadcast(campaignId) {
       console.log(`⏰ Broadcast #${campaignId}: sent ${sentCount} now, ${deferred} waiting for their best hour`);
       return;
     }
-    await pool.query("UPDATE broadcast_campaigns SET status = 'COMPLETED' WHERE id = ?", [campaignId]);
+    const [[{ failures }]] = await pool.query(
+      "SELECT COUNT(*) AS failures FROM broadcast_logs WHERE campaign_id = ? AND status = 'FAILED'",
+      [campaignId]
+    );
+    await pool.query("UPDATE broadcast_campaigns SET status = ?, error_message = ? WHERE id = ?", [
+      Number(failures) ? "FAILED" : "COMPLETED", Number(failures) ? "Some messages could not be delivered. See recipient results." : null, campaignId,
+    ]);
     await emitBroadcastUpdate(campaignId);
     console.log(`✅ Broadcast #${campaignId} "${campaign.name}" completed! Sent: ${sentCount}, Failed: ${failedCount}`);
   } catch (err) {
     console.error(`❌ Broadcast #${campaignId} execution error:`, err.message);
-    await pool.query("UPDATE broadcast_campaigns SET status = 'FAILED', error_message = ? WHERE id = ?", [err.message, campaignId]);
+    await pool.query("UPDATE broadcast_campaigns SET status = 'FAILED', error_message = ? WHERE id = ?", [String(err.message).slice(0, 500), campaignId]);
     await emitBroadcastUpdate(campaignId);
   }
 }

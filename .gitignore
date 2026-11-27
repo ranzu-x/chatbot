@@ -4,3 +4,7 @@
 .cursor/
 chatbot_api/_check*.mjs
 chatbot_api/inspect_*.js
+# Database dumps (contain production/test credentials and user data)
+*.sql
+*.sql.gz
+!chatbot_api/schema.sql

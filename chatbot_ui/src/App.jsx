@@ -36,7 +36,7 @@ import ResetPasswordPage from './Pages/Auth/ResetPasswordPage';
 // Community Forum — a fully standalone portal (own shell, session and
 // design system), mounted as ONE catch-all route below exactly like the
 // Support Desk. Nothing in ./Forum touches the dashboard.
-import ForumApp from './Forum/ForumApp';
+const ForumApp = lazy(() => import('./Forum/ForumApp'));
 
 // Core pages
 import Login            from './Pages/LogIn/Login';
@@ -69,62 +69,57 @@ const AiCreditsPage        = lazy(() => import('./Pages/AiCredits/AiCreditsPage'
 const InboxInsightsPage    = lazy(() => import('./Pages/Inbox/InboxInsightsPage'));
 const AffiliatesPage       = lazy(() => import('./Pages/SuperAdmin/AffiliatesPage'));
 const AffiliateDashboardPage = lazy(() => import('./Pages/Affiliate/AffiliateDashboardPage'));
-import TeamMembersPage  from './Pages/Team/TeamMembersPage';
-import RolesPage        from './Pages/Roles/RolesPage';
-import ResellerCustomersPage from './Pages/Agency/ResellerCustomersPage';
-import AgencyPackagesPage    from './Pages/Agency/AgencyPackagesPage';
-import ResellerPaymentsPage from './Pages/Agency/ResellerPaymentsPage';
-import IntegrationsPage from './Pages/Agency/IntegrationsPage';
-import DomainSettingsPage from './Pages/Agency/DomainSettingsPage';
-import ApiKeysPage from './Pages/Agency/ApiKeysPage';
-import MyAccountPage    from './Pages/Account/MyAccountPage';
-import BillingSuccessPage from './Pages/Billing/BillingSuccessPage';
-import WebhooksManagerPage from './Pages/Integrations/WebhooksManagerPage';
-import OrdersPage       from './Pages/Payments/OrdersPage';
-import InChatPaymentCheckoutPage from './Pages/Payments/InChatPaymentCheckoutPage';
-import SupportDeskApp from './SupportDesk/SupportDeskApp';
-import AppearancePage from './Pages/Settings/AppearancePage';
-import InboxPage        from './Pages/Inbox/InboxPage';
+const TeamMembersPage      = lazy(() => import('./Pages/Team/TeamMembersPage'));
+const RolesPage            = lazy(() => import('./Pages/Roles/RolesPage'));
+const ResellerCustomersPage = lazy(() => import('./Pages/Agency/ResellerCustomersPage'));
+const AgencyPackagesPage    = lazy(() => import('./Pages/Agency/AgencyPackagesPage'));
+const ResellerPaymentsPage = lazy(() => import('./Pages/Agency/ResellerPaymentsPage'));
+const IntegrationsPage     = lazy(() => import('./Pages/Agency/IntegrationsPage'));
+const DomainSettingsPage   = lazy(() => import('./Pages/Agency/DomainSettingsPage'));
+const ApiKeysPage          = lazy(() => import('./Pages/Agency/ApiKeysPage'));
+const MyAccountPage        = lazy(() => import('./Pages/Account/MyAccountPage'));
+const BillingSuccessPage   = lazy(() => import('./Pages/Billing/BillingSuccessPage'));
+const WebhooksManagerPage  = lazy(() => import('./Pages/Integrations/WebhooksManagerPage'));
+const OrdersPage           = lazy(() => import('./Pages/Payments/OrdersPage'));
+const InChatPaymentCheckoutPage = lazy(() => import('./Pages/Payments/InChatPaymentCheckoutPage'));
+const SupportDeskApp       = lazy(() => import('./SupportDesk/SupportDeskApp'));
+const AppearancePage       = lazy(() => import('./Pages/Settings/AppearancePage'));
+const InboxPage            = lazy(() => import('./Pages/Inbox/InboxPage'));
 
 // Channel & Connect Account pages
-import ConnectAccountsPage from './Pages/Channels/ConnectAccountsPage';
-import WhatsAppPage        from './Pages/Channels/WhatsAppPage';
-import FacebookPage        from './Pages/Channels/FacebookPage';
-import InstagramPage       from './Pages/Channels/InstagramPage';
-import TelegramPage        from './Pages/Channels/TelegramPage';
-import TikTokPage          from './Pages/Channels/TikTokPage';
-import WebchatPage         from './Pages/Channels/WebchatPage';
+const ConnectAccountsPage  = lazy(() => import('./Pages/Channels/ConnectAccountsPage'));
+const WhatsAppPage         = lazy(() => import('./Pages/Channels/WhatsAppPage'));
+const FacebookPage         = lazy(() => import('./Pages/Channels/FacebookPage'));
+const InstagramPage        = lazy(() => import('./Pages/Channels/InstagramPage'));
+const TelegramPage         = lazy(() => import('./Pages/Channels/TelegramPage'));
+const TikTokPage           = lazy(() => import('./Pages/Channels/TikTokPage'));
+const WebchatPage          = lazy(() => import('./Pages/Channels/WebchatPage'));
 
 // Bot & Settings
-import BotManagerPage        from './Pages/Bots/BotManagerPage';
-import AppSettingsHubPage    from './Pages/Settings/AppSettingsHubPage';
-import MetaAppPage           from './Pages/Settings/MetaAppPage';
-import TikTokAppPage         from './Pages/Settings/TikTokAppPage';
-import AIProvidersPage       from './Pages/Settings/AIProvidersPage';
-import CannedResponsesPage   from './Pages/Settings/CannedResponsesPage';
-import BusinessHoursPage     from './Pages/Settings/BusinessHoursPage';
+const BotManagerPage       = lazy(() => import('./Pages/Bots/BotManagerPage'));
+const AppSettingsHubPage   = lazy(() => import('./Pages/Settings/AppSettingsHubPage'));
+const MetaAppPage          = lazy(() => import('./Pages/Settings/MetaAppPage'));
+const TikTokAppPage        = lazy(() => import('./Pages/Settings/TikTokAppPage'));
+const AIProvidersPage      = lazy(() => import('./Pages/Settings/AIProvidersPage'));
+const CannedResponsesPage  = lazy(() => import('./Pages/Settings/CannedResponsesPage'));
+const BusinessHoursPage    = lazy(() => import('./Pages/Settings/BusinessHoursPage'));
 
-// Flow Builder — by far the single biggest file in the app (10k+ lines: the
-// canvas, every node type's property panel, Sequence/User-Input-Flow modes).
-// Lazy-loaded so it only downloads when someone actually opens a bot/flow.
-import FlowListPage     from './Pages/Flows/FlowListPage';
-const FlowBuilderPage   = lazy(() => import('./Pages/Flows/FlowBuilderPage'));
-const FlowAnalyticsPage = lazy(() => import('./Pages/Flows/FlowAnalyticsPage'));
+// Flow Builder
+const FlowListPage         = lazy(() => import('./Pages/Flows/FlowListPage'));
+const FlowBuilderPage      = lazy(() => import('./Pages/Flows/FlowBuilderPage'));
+const FlowAnalyticsPage    = lazy(() => import('./Pages/Flows/FlowAnalyticsPage'));
 
-// User Input Flows (reusable question sequences) — the builder is FlowBuilderPage
-// running in User Input Flow mode, keyed off the /user-input-flows route. The
-// list itself now lives inside Bot Manager → Automation (UserInputFlowManagerList),
-// not a standalone page — same reasoning /flows below already redirects to /bots.
-import GoogleSheetsSettingsPage   from './Pages/Settings/GoogleSheetsSettingsPage';
+// User Input Flows
+const GoogleSheetsSettingsPage = lazy(() => import('./Pages/Settings/GoogleSheetsSettingsPage'));
 
 // Contacts & Campaigns
-import ContactsPage          from './Pages/Contacts/ContactsPage';
-import CampaignListPage      from './Pages/Campaigns/CampaignListPage';
-import SocialPostingPage     from './Pages/Publishing/SocialPostingPage';
-import CommentAutomationPage from './Pages/Engagement/CommentAutomationPage';
-import AppointmentList       from './Pages/Appointment/AppointmentList';
-import SlotManager           from './Pages/Appointment/SlotManager';
-import PublicBookingPage     from './Pages/Appointment/PublicBookingPage';
+const ContactsPage          = lazy(() => import('./Pages/Contacts/ContactsPage'));
+const CampaignListPage      = lazy(() => import('./Pages/Campaigns/CampaignListPage'));
+const SocialPostingPage     = lazy(() => import('./Pages/Publishing/SocialPostingPage'));
+const CommentAutomationPage = lazy(() => import('./Pages/Engagement/CommentAutomationPage'));
+const AppointmentList       = lazy(() => import('./Pages/Appointment/AppointmentList'));
+const SlotManager           = lazy(() => import('./Pages/Appointment/SlotManager'));
+const PublicBookingPage     = lazy(() => import('./Pages/Appointment/PublicBookingPage'));
 
 import { AlertHost } from './lib/alerts';
 
